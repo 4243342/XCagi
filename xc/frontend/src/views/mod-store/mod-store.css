@@ -400,9 +400,9 @@
 }
 
 .mod-store.store-page .tag-employee-pack {
-  color: #0f766e;
-  background: #ccfbf1;
-  border: 1px solid #99f6e4;
+  color: var(--boss-dark, #084fc4);
+  background: var(--boss-soft, #eef4ff);
+  border: 1px solid #bfdbfe;
   font-weight: 600;
 }
 
@@ -867,11 +867,11 @@
   }
 }
 
-/* ===== BOSS 直聘式市场首页：绿色品牌、热词搜索、分类宫格、精选整合包 ===== */
+/* ===== 市场首页主题：统一品牌蓝、热词搜索、分类宫格、精选整合包 ===== */
 .mod-store.store-page {
-  --boss: #00bebd;
-  --boss-dark: #00a3a2;
-  --boss-soft: #e6fbfa;
+  --boss: #0b63f6;
+  --boss-dark: #084fc4;
+  --boss-soft: #eef4ff;
 }
 
 .mod-store.store-page .store-top {
@@ -889,7 +889,7 @@
 
 .mod-store.store-page .store-back {
   margin: 0;
-  color: #00a3a2;
+  color: var(--boss);
 }
 
 .mod-store.store-page .store-brandline {
@@ -907,7 +907,7 @@
 .mod-store.store-page .store-sub {
   margin: 0;
   font-size: 13px;
-  color: #8a94a6;
+  color: #64748b;
 }
 
 .mod-store.store-page .store-hero__stats {
@@ -927,7 +927,7 @@
   padding: 7px;
   border: 2px solid var(--boss);
   border-radius: 12px;
-  box-shadow: none;
+  box-shadow: 0 4px 16px rgba(11, 99, 246, 0.08);
 }
 
 .mod-store.store-page .store-search--hero .store-search__input {
@@ -962,7 +962,7 @@
 }
 
 .mod-store.store-page .store-hot__label {
-  color: #8a94a6;
+  color: #64748b;
 }
 
 .mod-store.store-page .store-hot__item {
@@ -1009,7 +1009,7 @@
 
 .mod-store.store-page .store-cats__head span {
   font-size: 12px;
-  color: #9aa3b2;
+  color: #64748b;
 }
 
 .mod-store.store-page .store-cats__grid {
@@ -1030,22 +1030,23 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .mod-store.store-page .store-cat i {
   width: 16px;
-  color: #00a3a2;
+  color: var(--boss);
   text-align: center;
 }
 
 .mod-store.store-page .store-cat:hover {
   background: var(--boss-soft);
-  color: #0f766e;
+  color: var(--boss-dark);
 }
 
 .mod-store.store-page .store-cat.active {
   background: var(--boss-soft);
-  color: #0f766e;
+  color: var(--boss-dark);
   font-weight: 600;
 }
 
@@ -1069,6 +1070,7 @@
   text-align: left;
   cursor: pointer;
   overflow: hidden;
+  transition: filter 0.15s ease, transform 0.15s ease;
 }
 
 .mod-store.store-page .store-feature::after {
@@ -1084,19 +1086,19 @@
 }
 
 .mod-store.store-page .store-feature--1 {
-  background: linear-gradient(135deg, #00c2b8, #008f88);
+  background: linear-gradient(135deg, #2563eb, #084fc4);
 }
 
 .mod-store.store-page .store-feature--2 {
-  background: linear-gradient(135deg, #4f8dfd, #2f5fd0);
+  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
 }
 
 .mod-store.store-page .store-feature--3 {
-  background: linear-gradient(135deg, #8a6cf6, #5b3fd6);
+  background: linear-gradient(135deg, #6366f1, #4338ca);
 }
 
 .mod-store.store-page .store-feature--4 {
-  background: linear-gradient(135deg, #f59e0b, #d97706);
+  background: linear-gradient(135deg, #0ea5e9, #0369a1);
 }
 
 .mod-store.store-page .store-feature__tag {
@@ -1138,7 +1140,7 @@
   max-width: 100%;
   font-size: 11px;
   line-height: 1.4;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
 .mod-store.store-page .store-feature__name {
@@ -1149,7 +1151,7 @@
 
 .mod-store.store-page .store-feature__meta {
   font-size: 11px;
-  opacity: 0.86;
+  opacity: 0.88;
 }
 
 .mod-store.store-page .store-feature:hover {
@@ -1163,8 +1165,12 @@
 }
 
 .mod-store.store-page .store-tab:hover {
-  border-color: #9ee9e5;
-  color: #0f766e;
+  border-color: #93c5fd;
+  color: var(--boss-dark);
+}
+
+.mod-store.store-page .store-tab.active:hover {
+  color: #fff;
 }
 
 .mod-store.store-page .btn-primary {
@@ -1183,7 +1189,49 @@
   background: var(--boss-dark);
 }
 
+.mod-store.store-page .store-card--clickable .store-card__head,
+.mod-store.store-page .store-card--clickable .card-desc {
+  cursor: pointer;
+}
+
+.mod-store.store-page .store-card--clickable:hover .card-title {
+  color: var(--boss-dark);
+}
+
+.mod-store.store-page .store-auth-prompt {
+  max-width: var(--layout-max);
+  width: calc(100% - var(--layout-pad-x) * 2);
+  margin: 8px auto 0;
+  padding: 12px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  border-radius: 12px;
+  background: var(--boss-soft);
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 13px;
+}
+
+.mod-store.store-page .store-auth-prompt__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (min-width: 901px) {
+  .mod-store.store-page .store-tabs {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
+  .mod-store.store-page .store-cats {
+    display: none;
+  }
+
   .mod-store.store-page .store-hero-grid {
     grid-template-columns: 1fr;
   }
@@ -1204,4 +1252,3 @@
     margin-left: 0;
   }
 }
-

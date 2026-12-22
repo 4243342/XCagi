@@ -8,7 +8,7 @@
       name="description"
       content="XCAGI 软件永久买断、业务定制与 AI 使用费说明，价格与版本信息以成都修茈科技有限公司官网为准。"
     />
-    <link rel="stylesheet" href="./styles.css?v=20261207studio" />
+    <link rel="stylesheet" href="./styles.css?v=20261222polish" />
     <link rel="stylesheet" href="/assets/site-v2.css?v=20260926a" />
     <style>
       .xc-price-hero {
@@ -106,7 +106,7 @@
 <link rel="canonical" href="https://xiu-ci.com/pricing.html" />
 <link rel="icon" href="/assets/xiu-ci-logo.png" type="image/png" />
     <link rel="stylesheet" href="/partials/navigation.css?v=20261207studio" />
-  <script src="/partials/loader.js?v=20261207nav" defer></script>
+  <script src="/partials/loader.js?v=20261222polish" defer></script>
 </head>
   <body class="xc2" data-page="pricing">
     <!-- BEGIN GENERATED SITE NAVIGATION -->
@@ -158,8 +158,8 @@
       <section class="xc-price-hero">
         <div class="xc2-container xc2-center">
           <p class="xc2-eyebrow" style="justify-content: center">价格</p>
-          <h1 class="xc2-h1">软件一次买断，按需定制</h1>
-          <p class="xc2-lead" style="margin-left: auto; margin-right: auto">永久使用，定制与 AI 用量另计。</p>
+          <h1 class="xc2-h1">先用 30 天验证，满意再买断</h1>
+          <p class="xc2-lead" style="margin-left: auto; margin-right: auto">¥99 体验 30 天含 ¥100 AI 使用额度；正式软件一次买断，定制与 AI 用量分开计费。</p>
         </div>
       </section>
       <section class="xc2-section">
@@ -170,13 +170,34 @@
   <div class="launch-campaign-clock"><span>权益领取倒计时</span><time data-launch-clock role="timer" aria-live="off"></time></div>
   <small>活动结束后软件长期买断价和定制起价不变。</small>
 </div>
-          <div class="xc-plan-grid4" id="plan-permanent">
-            <article class="xc2-plan xc2-plan--hl">
-              <span class="xc2-badge xc2-badge--info">永久买断</span>
+          <section id="plan-trial" aria-labelledby="plan-trial-title">
+            <h2 class="xc2-h2" id="plan-trial-title">先体验再决定</h2>
+            <div class="xc-plan-grid4">
+              <article class="xc2-plan xc2-plan--hl">
+                <span class="xc2-badge xc2-badge--info">推荐先试</span>
+                <div class="name">30 天全功能体验</div>
+                <div class="price"><span data-ssot-price="saas-trial-30">¥99</span><small>/ 30 天</small></div>
+                <p class="desc">完整体验标准企业功能。定制另计，到期权益与数据规则见体验说明。</p>
+                <p class="quota">含 <span data-ssot-quota="saas-trial-30">100 元</span> AI 使用额度。</p>
+                <a class="xc2-btn xc2-btn--sm xc2-btn--primary" href="/market/account-plans?plan=saas-trial-30&amp;source=official-pricing-page"><span data-ssot-price="saas-trial-30">¥99</span> 体验 30 天</a>
+              </article>
+              <article class="xc2-plan">
+                <span class="xc2-badge xc2-badge--muted">免费入门</span>
+                <div class="name">个人免费体验</div>
+                <div class="price"><span data-ssot-price="saas-personal-free">¥0</span><small>个人基础功能</small></div>
+                <p class="desc">免费使用基础聊天与记忆，不含企业业务模块或 Mod。</p>
+                <p class="quota">验证邮箱且活动预算可用时，可申请 <span data-ssot-quota="saas-personal-free">5 元</span> AI 活动赠额，以实际领取结果为准。</p>
+                <a class="xc2-btn xc2-btn--sm xc2-btn--ghost" href="/market/account-plans?plan=saas-personal-free&amp;source=official-pricing-page">免费体验</a>
+              </article>
+            </div>
+          </section>
+          <div class="xc-plan-grid4 xc2-mt40" id="plan-permanent">
+            <article class="xc2-plan">
+              <span class="xc2-badge xc2-badge--muted">永久买断</span>
               <div class="name">XCAGI 软件买断</div>
               <div class="price"><span data-ssot-price="saas-permanent-standard">¥3,000</span><small>一次付费</small></div>
               <p class="desc">永久使用标准功能，含客户、商品、订单与出货管理及 AI 入口。AI 用量与定制另计。</p>
-              <a class="xc2-btn xc2-btn--sm xc2-btn--primary" href="/market/account-plans?plan=saas-permanent-standard&amp;source=official-pricing-page">立即购买 <span data-ssot-price="saas-permanent-standard">¥3,000</span></a>
+              <a class="xc2-btn xc2-btn--sm xc2-btn--ghost" href="/market/account-plans?plan=saas-permanent-standard&amp;source=official-pricing-page">立即购买 <span data-ssot-price="saas-permanent-standard">¥3,000</span></a>
             </article>
             <article class="xc2-plan">
               <span class="xc2-badge xc2-badge--muted">按需定制</span>
@@ -194,25 +215,6 @@
             </article>
           </div>
           <p class="xc2-center xc2-updated xc2-mt40" data-ssot="pricing-updated"></p>
-          <section id="plan-trial" aria-labelledby="plan-trial-title">
-            <h2 class="xc2-h2" id="plan-trial-title">先体验再决定</h2>
-            <div class="xc-plan-grid4">
-              <article class="xc2-plan">
-                <div class="name">个人免费体验</div>
-                <div class="price"><span data-ssot-price="saas-personal-free">¥0</span><small>个人基础功能</small></div>
-                <p class="desc">免费使用基础聊天与记忆，不含企业业务模块或 Mod。</p>
-                <p class="quota">验证邮箱且活动预算可用时，可申请 <span data-ssot-quota="saas-personal-free">5 元</span> AI 活动赠额，以实际领取结果为准。</p>
-                <a class="xc2-btn xc2-btn--sm xc2-btn--ghost" href="/market/account-plans?plan=saas-personal-free&amp;source=official-pricing-page">免费体验</a>
-              </article>
-              <article class="xc2-plan">
-                <div class="name">30 天全功能体验</div>
-                <div class="price"><span data-ssot-price="saas-trial-30">¥99</span><small>/ 30 天</small></div>
-                <p class="desc">体验标准企业功能。定制另计，到期权益与数据规则见体验说明。</p>
-                <p class="quota">含 <span data-ssot-quota="saas-trial-30">100 元</span> AI 使用额度。</p>
-                <a class="xc2-btn xc2-btn--sm xc2-btn--ghost" href="/market/account-plans?plan=saas-trial-30&amp;source=official-pricing-page">购买体验</a>
-              </article>
-            </div>
-          </section>
         </div>
       </section>
       <section class="xc2-section xc2-section--soft">
@@ -235,8 +237,8 @@
         </div>
         <nav class="footer-links" aria-label="页脚导航">
           <a href="/index.html#product">产品</a><a href="/solutions.html">解决方案</a><a href="/cases.html">客户案例</a>
-          <a href="/pricing.html">价格</a><a href="/download">下载</a><a href="/verify.html">验证中心</a><a href="/solutions.html#contact-channels">联系渠道</a>
-          <details class="footer-secondary"><summary>技术与透明度</summary><a href="/developer.html">开发者中心</a><a href="/world-will">世界意志 · 产品成长</a><a href="/solutions.html">能力全景</a></details>
+          <a href="/pricing.html">价格</a><a href="/download">下载</a><a href="/download/releases">版本演进</a><a href="/market/ai-store">AI 市场</a><a href="/verify.html">验证中心</a><a href="/solutions.html#contact-channels">联系渠道</a>
+          <details class="footer-secondary"><summary>技术与透明度</summary><a href="/developer.html">开发者中心</a><a href="/world-will">世界意志 · 产品成长</a></details>
         </nav>
       </div>
     </footer>

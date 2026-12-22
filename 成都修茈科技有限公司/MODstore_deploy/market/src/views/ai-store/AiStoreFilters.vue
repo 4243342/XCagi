@@ -140,13 +140,16 @@ defineEmits<{
 <style scoped>
 .web-market-filters { display: contents; }
 .web-market-filter-actions { display: contents; }
-.store-adv-toggle { display: inline-flex; align-items: center; gap: 8px; border: 1px solid #e2e8f0; border-radius: 999px; padding: 7px 12px; background: white; color: #475569; cursor: pointer; }
-.store-adv-toggle__count { color: #0f766e; }
+.store-adv-toggle { display: inline-flex; align-items: center; gap: 8px; border: 1px solid #dbe3f0; border-radius: 999px; padding: 7px 12px; background: white; color: #334155; cursor: pointer; font-size: 13px; transition: border-color 0.15s ease, color 0.15s ease; }
+.store-adv-toggle:hover { border-color: #93c5fd; color: var(--boss-dark, #084fc4); }
+.store-adv-toggle__count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--boss-soft, #eef4ff); color: var(--boss-dark, #084fc4); font-size: 11px; font-weight: 600; }
+.store-adv-toggle__chev { transition: transform 0.15s ease; }
 .store-adv-toggle__chev.open { transform: rotate(90deg); }
-.store-adv-filters { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: start; gap: 12px; padding: 12px; border: 1px solid #e2e8f0; border-radius: 12px; background: white; }
+.store-adv-filters { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: start; gap: 12px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 12px; background: white; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04); }
 .filter-block { display: flex; flex-direction: column; gap: 6px; }
 .filter-label { font-size: 12px; color: #64748b; }
-.chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.chip { padding: 4px 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; color: #475569; cursor: pointer; font-size: 12px; }
-.chip.active { background: #e6fbfa; color: #0f766e; border-color: #99f6e4; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 4px 10px; border: 1px solid #e2e8f0; border-radius: 999px; background: white; color: #475569; cursor: pointer; font-size: 12px; transition: all 0.15s ease; }
+.chip:hover { border-color: #93c5fd; color: var(--boss-dark, #084fc4); }
+.chip.active { background: var(--boss-soft, #eef4ff); color: var(--boss-dark, #084fc4); border-color: #93c5fd; font-weight: 600; }
 </style>

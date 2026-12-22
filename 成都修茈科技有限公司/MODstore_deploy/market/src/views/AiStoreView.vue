@@ -5,13 +5,25 @@
     v-model:search-query="searchQ" v-model:sort-by="sortBy"
     :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
     :main-list-title="mainListTitle" :loading="loading" :load-error="err" :syncing-remote="storeNav !== 'host_foundation'"
+    :card-clickable="true"
     :mod-icon-class="modIconClass" :is-employee-pack-item="isEmployeePackItem"
     :collection-label="collectionLabel" :avatar-for="avatarFor"
     @select-type="setMarketType" @select-tab="selectNav" @search="applyFilters" @quick-search="quickSearch"
+    @card-open="openCatalogDetail"
   >
     <template #back><a href="/index.html" class="store-back"><i class="fa fa-arrow-left" aria-hidden="true"></i><span>返回官网</span></a></template>
-    <template #stats><span><strong>{{ purchasedCount }}</strong> 已购</span></template>
+    <template #stats>
+      <span v-if="authStore.isLoggedIn"><strong>{{ purchasedCount }}</strong> 当前已购</span>
+      <router-link v-else :to="loginRoute" class="store-login-pill">登录查看已购</router-link>
+    </template>
     <template #banner>
+      <div v-if="authPrompt" class="store-auth-prompt" role="status">
+        <span><i class="fa fa-info-circle" aria-hidden="true"></i> {{ authPrompt }}</span>
+        <div class="store-auth-prompt__actions">
+          <router-link :to="loginRoute" class="btn btn-primary btn-sm">前往登录</router-link>
+          <button type="button" class="btn btn-ghost btn-sm" @click="clearAuthPrompt">知道了</button>
+        </div>
+      </div>
       <div v-if="attachModId" class="onboarding-banner" role="status"><p>为 Mod {{ attachModId }} 选择 AI 员工包。</p></div>
     </template>
     <template #toolbar>
@@ -40,14 +52,15 @@
           @download-workflow-bundle="downloadWorkflowBundle"
         />
         <span class="store-toolbar__spacer"></span>
-        <router-link to="/workbench/unified" class="btn btn-ghost btn-sm"><i class="fa fa-external-link"></i> 打开工作台</router-link>
+        <router-link v-if="authStore.isLoggedIn" to="/workbench/unified" class="btn btn-ghost btn-sm"><i class="fa fa-external-link"></i> 打开工作台</router-link>
+        <router-link v-else :to="loginRoute" class="btn btn-ghost btn-sm"><i class="fa fa-sign-in" aria-hidden="true"></i> 登录 / 注册</router-link>
         <button type="button" class="btn btn-ghost btn-sm" :disabled="loading" @click="loadItems(true)"><i class="fa fa-refresh" aria-hidden="true"></i> 刷新目录</button>
       </div>
     </template>
     <template v-if="marketType === 'module' && !appliedQ && !advancedFilterCount && !filterPurchased" #empty>
       当前公开目录暂无可展示模块。可刷新目录，或<a href="/solutions.html#online-consultation">咨询企业模块方案</a>。
     </template>
-    <template #filter><label class="store-filter-check"><input type="checkbox" v-model="filterPurchased" /> 仅看已购</label></template>
+    <template #filter><label v-if="authStore.isLoggedIn" class="store-filter-check"><input type="checkbox" v-model="filterPurchased" /> 仅看已购</label></template>
     <template #status="{ item: mod }"><span v-if="mod.purchased" class="tag tag-owned">已购</span></template>
     <template #price="{ item: mod }"><span class="tag" :class="{ 'tag-free': mod.price <= 0 }">{{ mod.price <= 0 ? '免费' : '¥' + mod.price.toFixed(2) }}</span></template>
     <template #badges="{ item: mod }">
@@ -124,7 +137,7 @@ const {
   attachModId, mainListTitle, advancedFilterCount, isPackCollectionNav, filters, searchQ, appliedQ,
   facetIndustries, facetArtifacts, facetMaterialCategories, facetLicenseScopes,
   displayGroups, activeTheme, facets, officeAuxNavBadge, refreshOfficeAuxNavBadge,
-  router, loadFacets, loadItems,
+  route, router, loadFacets, loadItems,
   applyFilters, setStoreNav, setMaterialCategory, setArtifact, setIndustry, setLicenseScope, setSecurityLevel,
   resetFilters,
 } = useAiStoreCatalog()
@@ -145,6 +158,8 @@ const {
 
 const {
   authStore,
+  authPrompt,
+  clearAuthPrompt,
   delistingId, downloadingId, attachingId, favBusyId, savedRevision,
   isItemSaved, toggleLike, downloadCard, attachCardToMod, toggleSaved, delistItem,
   downloadOfficeBundle, downloadWorkflowBundle, downloadHostFoundationPack,
@@ -152,7 +167,7 @@ const {
   err, attachModId, router, bundleDownloading, loadItems, loadFacets, ensureAdminDigestUnlocked,
 })
 
-
+const loginRoute = computed(() => ({ name: 'login', query: { redirect: route.fullPath || '/ai-store' } }))
 const employeeRoleLabel = aiStoreTypes.employeeRoleLabel
 const employeeNavTabs = MARKET_NAV_TABS.filter(tab => tab.id !== 'industry_mod' && tab.id !== 'installed')
 const sortBy = ref('name')
@@ -172,6 +187,11 @@ const featuredPacks = computed(() => MARKET_FEATURED_PACKS.map(pack => ({
 function selectNav(id: string) {
   if (id === 'industry_mod' || employeeNavTabs.some(tab => tab.id === id)) setStoreNav(id as StoreNavId)
 }
+function openCatalogDetail(item: AiStoreItem) {
+  if (item?.id !== undefined && item?.id !== '') {
+    void router.push({ name: 'catalog-detail', params: { id: item.id } })
+  }
+}
 function quickSearch(query: string) { searchQ.value = query; applyFilters() }
 function modIconClass(item: AiStoreItem) { return marketCollectionIcon(resolveMarketCollection(item)) }
 function collectionLabel(item: AiStoreItem) { return marketCollectionLabel(resolveMarketCollection(item)) || item.industry || '' }
@@ -185,15 +205,31 @@ defineExpose({ securityLabel, securityLevelClass })
 @font-face { font-family: 'FontAwesome'; font-style: normal; font-weight: 400; font-display: swap; src: url('../../../../../xc/frontend/public/font-awesome/fonts/fontawesome-webfont.woff2') format('woff2'); }
 
 .market-catalog.mod-store.store-page {
-  --boss: var(--site-blue);
+  --boss: var(--site-blue, #0b63f6);
   --boss-dark: #084fc4;
-  --boss-soft: var(--site-bg-soft);
+  --boss-soft: var(--site-bg-soft, #eef4ff);
 }
 .market-catalog.mod-store.store-page :deep(:is(.store-back, .store-hot__label, .store-sub, .store-cats__head span)) {
-  color: var(--site-text-soft);
+  color: var(--site-text-soft, #526275);
+}
+.market-catalog.mod-store.store-page :deep(.store-back) {
+  color: var(--site-blue, #0b63f6);
+}
+.market-catalog.mod-store.store-page :deep(.store-login-pill) {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--site-bg-soft, #eef4ff);
+  border: 1px solid #bfdbfe;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--site-blue, #0b63f6);
+  text-decoration: none;
+}
+.market-catalog.mod-store.store-page :deep(.store-login-pill:hover) {
+  background: #dbeafe;
 }
 .market-catalog.mod-store.store-page :deep(.store-search__input:focus-visible) {
-  outline: 2px solid var(--site-blue);
+  outline: 2px solid var(--site-blue, #0b63f6);
   outline-offset: 2px;
 }
 </style>

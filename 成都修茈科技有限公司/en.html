@@ -9,7 +9,7 @@
 <link rel="alternate" hreflang="en" href="https://xiu-ci.com/en.html"><link rel="alternate" hreflang="zh-CN" href="https://xiu-ci.com/">
 <style>
 *{box-sizing:border-box}
-body{margin:0;color:#0b203d;font:17px/1.55 system-ui,sans-serif;--blue:#065cd6;--line:#cee0f0}
+body{margin:0;color:#0b203d;font:17px/1.55 system-ui,sans-serif;--blue:#0b63f6;--line:#cee0f0}
 a{color:inherit;text-decoration:none}a:hover,summary:hover{color:var(--blue)}.night :is(a:not(.btn),summary):hover{color:#74cafa}
 :focus-visible{outline:3px solid #2791ff;outline-offset:5px}
 header,nav,.actions,footer,.brand{display:flex;align-items:center;gap:30px}
@@ -17,28 +17,30 @@ header,footer,section{width:min(88%,1240px);margin:auto}
 header,footer{justify-content:space-between;padding:20px 0;font-size:15px;font-weight:550}
 .brand{gap:6px;font:bold 24px Arial;letter-spacing:-1px}.brand img{width:58px;margin-left:-6px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:20px;background:var(--blue);color:white;border-radius:30px;padding:15px 26px;font-weight:600}
-.btn:hover{background:#073771;color:white}header .btn{background:#0b203d;padding:11px 20px}header .btn:hover{background:var(--blue)}
+.btn:hover{background:#084fc4;color:white}header .btn{background:#0b203d;padding:11px 20px}header .btn:hover{background:var(--blue)}
 main{overflow:hidden}.sky{background:linear-gradient(170deg,#fff 12%,#edf7ff 69%,#d6ebff)}
 section{display:grid;grid-template-columns:1fr 1.1fr;align-items:center;gap:5%;padding:100px 0}
-.hero{position:relative;min-height:min(710px,80vh);grid-template-columns:54% 46%;gap:0;padding:85px 0 110px}
+.hero{position:relative;min-height:min(680px,78vh);grid-template-columns:1fr 1.05fr;gap:4%;padding:72px 0 88px}
 .hero>div{position:relative;z-index:1}
+.hero-shot{margin:0;border-radius:16px;overflow:hidden;border:1px solid rgba(11,99,246,.16);background:#fff;box-shadow:0 24px 60px rgba(11,32,61,.14)}
+.hero-shot-bar{display:flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-bottom:1px solid #e6eef8;background:#f8fbff}
+.hero-shot-bar i{width:8px;height:8px;border-radius:50%;background:#cbd5e1;display:block}
+.hero-shot-bar span{margin-left:auto;font:500 12px system-ui,sans-serif;color:#536b82}
+.hero-shot img{display:block;width:100%;height:auto}
 small{color:var(--blue);font:600 13px ui-monospace,monospace;letter-spacing:1.7px;text-transform:uppercase}
-h1,h2{font:550 clamp(46px,6.6vw,98px)/1.01 Arial,sans-serif;letter-spacing:-.068em;margin:24px 0}
+h1,h2{font:550 clamp(44px,6vw,84px)/1.03 Arial,sans-serif;letter-spacing:-.055em;margin:22px 0}
 h1 span{color:var(--blue)}h2{font-size:clamp(36px,4.3vw,64px)}
-p{color:#455e76;max-width:49ch}.hero p{font-size:clamp(18px,1.5vw,22px);max-width:42ch}
-.actions{gap:22px;flex-wrap:wrap;margin:34px 0 0;font-size:16px;font-weight:600}
-svg{position:absolute;width:52%;right:-4%;transform:rotate(-20deg);pointer-events:none}
-path{fill:none;stroke:url(#ink);stroke-width:1.25}
-@media(prefers-reduced-motion:no-preference){svg{animation:drift 12s ease-in-out infinite alternate}@keyframes drift{to{transform:translateY(-2%) rotate(-10deg)}}}
+p{color:#455e76;max-width:49ch}.hero p{font-size:clamp(18px,1.5vw,21px);max-width:42ch}
+.actions{gap:22px;flex-wrap:wrap;margin:32px 0 0;font-size:16px;font-weight:600}
 video{display:block;border-radius:16px;width:100%;background:#102741}video:not(:fullscreen)::cue{font-size:clamp(13px,1.3vw,19px)}
 figure{margin:0}figcaption{color:#536b82;font-size:14px;margin-top:12px}
 .night{background:#091e39;color:white}.night p{color:#c5d5e8}.night small{color:#74cafa}
 details{border-top:1px solid var(--line);padding:20px 0}summary{cursor:pointer;font-weight:600}.night details{border-color:#38506d;margin-top:26px;padding-bottom:0}:is(details,#start) a{text-decoration:underline;text-underline-offset:.2em}#start{scroll-margin-top:22px}
 footer{border-top:1px solid var(--line);flex-wrap:wrap}footer span{color:#51667a}
 @media(max-width:850px){
-nav{display:none}header,footer,.actions{gap:14px}section,.hero{grid-template-columns:1fr;gap:26px;padding:52px 0}
-.hero{min-height:0;padding-bottom:0}.hero p{max-width:34ch}h1{font-size:clamp(46px,11vw,74px)}
-svg{position:relative;right:0;width:min(87%,450px);margin:1% auto 6%}.btn{padding:13px 17px;gap:8px}
+nav{display:none}header,footer,.actions{gap:14px}section,.hero{grid-template-columns:1fr;gap:28px;padding:52px 0}
+.hero{min-height:0}.hero p{max-width:34ch}h1{font-size:clamp(42px,10.5vw,66px)}
+.btn{padding:13px 17px;gap:8px}
 .actions{font-size:15px}.brand{font-size:21px}.brand img{width:47px}header .btn{font-size:14px;padding:10px 15px}
 }
 </style>
@@ -55,9 +57,10 @@ svg{position:relative;right:0;width:min(87%,450px);margin:1% auto 6%}.btn{paddin
 <h1>AI agents for<br>the work that<br><span>runs your day.</span></h1>
 <p>Ask what’s in stock, follow an order or check a shipment. Your agents work in the same software as your team.</p>
 <div class="actions"><a class="btn" href="#start">Get XCAGI <span>↓</span></a><a href="#agents">See it in action ↓</a></div></div>
-<svg viewBox="-350 -330 700 660" aria-hidden="true">
-<defs><linearGradient id="ink" x2=".85" y2=".7"><stop stop-color="#64ddff"/><stop offset=".42" stop-color="#0672f6"/><stop offset=".84" stop-color="#0737a0"/><stop offset="1" stop-color="#14afea"/></linearGradient></defs>
-<g id="ribbon"></g></svg>
+<figure class="hero-shot">
+<div class="hero-shot-bar" aria-hidden="true"><i></i><i></i><i></i><span>XCAGI Workspace</span></div>
+<img src="assets/screenshots/hero-workforce.png" width="1440" height="900" alt="XCAGI desktop AI workforce workspace showing live stations and agent roster">
+</figure>
 </section></div>
 <section id="agents">
 <div><small>Inside the workspace</small><h2>Follow up on unpaid orders.</h2>
@@ -77,14 +80,5 @@ svg{position:relative;right:0;width:min(87%,450px);margin:1% auto 6%}.btn{paddin
 </div></section>
 </main>
 <footer><span>© XiuCi Technology</span><a href="/solutions.html#online-consultation">Contact (in Chinese) ↗</a><a href="/" lang="zh-CN">中文官网 ↗</a></footer>
-<script>
-const ribbon = document.getElementById('ribbon')
-for(let i=0;i<112;i++){
-  const t=i/111, wave=Math.cos(Math.PI*t), lift=155*Math.sin(2*Math.PI*t)
-  const line=document.createElementNS(ribbon.namespaceURI,'path')
-  line.setAttribute('d',`M -296 ${wave*132} C -215 ${-480+430*t}, 167 ${415+lift}, 280 ${-wave*140} C 355 ${-310+350*t}, 98 ${-360+lift}, 0 0 S -365 ${350-350*t}, -296 ${wave*132} Z`)
-  ribbon.append(line)
-}
-</script>
 </body>
 </html>
