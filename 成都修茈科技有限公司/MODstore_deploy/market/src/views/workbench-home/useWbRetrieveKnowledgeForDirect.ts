@@ -266,7 +266,7 @@ function buildMakeCompletionResult(
         : null,
       secondaryLabel: wfId ? '打开 Skill 组画布' : '',
       secondaryRoute: wfId && hasWorkflow.value
-        ? { name: 'workbench-unified', query: { focus: 'skill', edit: String(wfId) } }
+        ? { name: 'workbench-unified', query: { focus: 'modules', type: 'workflow', edit: String(wfId) } }
         : null,
     }
   }

@@ -46,10 +46,10 @@ describe('clientWorkshops', () => {
     expect(parseClientWorkshopNodeId('intent-analyst')).toBeNull()
   })
 
-  it('page workshops have unique route names', () => {
-    const names = listClientWorkshops()
+  it('page workshops have unique destinations', () => {
+    const destinations = listClientWorkshops()
       .filter((w) => w.kind === 'page')
-      .map((w) => w.route?.name)
-    expect(new Set(names).size).toBe(names.length)
+      .map((w) => `${String(w.route?.name || '')}:${JSON.stringify(w.route?.query || {})}`)
+    expect(new Set(destinations).size).toBe(destinations.length)
   })
 })

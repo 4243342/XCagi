@@ -1,16 +1,16 @@
 <template>
   <div class="unified-workbench">
     <header class="unified-toolbar">
-      <div class="mode-tabs mode-tabs--desktop" role="tablist" aria-label="统一工作台视图">
+      <div class="mode-tabs mode-tabs--desktop" role="tablist" aria-label="制作中心视图">
         <button
-          v-for="tab in modeTabs"
+          v-for="tab in CREATOR_TABS"
           :key="tab.mode"
           type="button"
           role="tab"
           class="mode-tab"
           :class="{ 'mode-tab--active': viewMode === tab.mode }"
           :aria-selected="viewMode === tab.mode"
-          @click="setViewMode(tab.mode)"
+          @click="setCreatorMode(tab.mode)"
         >
           {{ tab.label }}
         </button>
@@ -18,8 +18,36 @@
       <label class="mode-tabs-mobile" aria-label="当前视图">
         <span class="mode-tabs-mobile-label">当前视图</span>
         <select class="mode-tabs-mobile-select input" :value="viewMode" @change="onMobileViewChange">
-          <option v-for="tab in modeTabs" :key="'m-' + tab.mode" :value="tab.mode">
+          <option v-for="tab in CREATOR_TABS" :key="'m-' + tab.mode" :value="tab.mode">
             {{ tab.shortLabel }}
+          </option>
+        </select>
+      </label>
+
+      <div
+        v-if="viewMode === 'modules'"
+        class="module-tabs mode-tabs--desktop"
+        role="tablist"
+        aria-label="模块类型"
+      >
+        <button
+          v-for="tab in MODULE_TYPE_TABS"
+          :key="tab.type"
+          type="button"
+          role="tab"
+          class="module-tab"
+          :class="{ 'module-tab--active': activeModuleType === tab.type }"
+          :aria-selected="activeModuleType === tab.type"
+          @click="setModuleType(tab.type)"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+      <label v-if="viewMode === 'modules'" class="mode-tabs-mobile" aria-label="模块类型">
+        <span class="mode-tabs-mobile-label">模块类型</span>
+        <select class="mode-tabs-mobile-select input" :value="activeModuleType" @change="onMobileModuleChange">
+          <option v-for="tab in MODULE_TYPE_TABS" :key="'mt-' + tab.type" :value="tab.type">
+            {{ tab.label }}
           </option>
         </select>
       </label>
@@ -27,86 +55,100 @@
 
     <section class="focus-layout">
       <EmployeePanel v-if="viewMode === 'employee'" class="focus-embed" />
-      <WorkflowPanel v-else-if="viewMode === 'workflow'" />
-      <OpenApiConnectorsPanel v-else-if="viewMode === 'integrations'" />
-      <VibeCodeSkillPanel v-else-if="viewMode === 'code_skill'" />
-      <RepositoryPanel v-else />
+      <template v-else>
+        <ScriptWorkflowPanel v-if="activeModuleType === 'script'" />
+        <VibeCodeSkillPanel v-else-if="activeModuleType === 'code_skill'" />
+        <OpenApiConnectorsPanel v-else-if="activeModuleType === 'integrations'" />
+        <WorkflowPanel v-else-if="activeModuleType === 'workflow'" />
+        <RepositoryPanel v-else />
+      </template>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useWorkbenchSidebarStore } from '../stores/workbenchSidebar'
 import EmployeePanel from '../components/workbench/EmployeePanel.vue'
 import OpenApiConnectorsPanel from '../components/workbench/OpenApiConnectorsPanel.vue'
 import RepositoryPanel from '../components/workbench/RepositoryPanel.vue'
-import WorkflowPanel from '../components/workbench/WorkflowPanel.vue'
+import ScriptWorkflowPanel from '../components/workbench/ScriptWorkflowPanel.vue'
 import VibeCodeSkillPanel from '../components/workbench/VibeCodeSkillPanel.vue'
+import WorkflowPanel from '../components/workbench/WorkflowPanel.vue'
+import {
+  CREATOR_TABS,
+  DEFAULT_MODULE_TYPE,
+  MODULE_TYPE_TABS,
+  normalizeCreatorQuery,
+  type CreatorMode,
+  type ModuleType,
+} from '../domain/workbenchMakers'
 
 const route = useRoute()
 const router = useRouter()
 const wbSidebar = useWorkbenchSidebarStore()
 
-const allowed = new Set(['employee', 'workflow', 'skill', 'repository', 'integrations', 'code_skill'])
-
-const modeTabs = [
-  { mode: 'employee' as const, label: '专注员工制作', shortLabel: '员工制作' },
-  { mode: 'workflow' as const, label: '专注 Skill 组', shortLabel: 'Skill 组' },
-  { mode: 'code_skill' as const, label: 'AI 代码技能 (vibe)', shortLabel: '代码技能' },
-  { mode: 'repository' as const, label: '专注 Mod 库', shortLabel: 'Mod 库' },
-  { mode: 'integrations' as const, label: 'API 连接器', shortLabel: 'API 连接器' },
-]
-
-const routeFocus = computed(() => {
-  const raw = String(route.query.focus || '')
-    .trim()
-    .toLowerCase()
-  if (raw === 'hybrid') return 'employee'
-  if (raw === 'skill') return 'workflow'
-  return allowed.has(raw) ? raw : 'repository'
-})
-
-const viewMode = ref(routeFocus.value)
+const creatorState = computed(() => normalizeCreatorQuery(route.query as Record<string, unknown>))
+const viewMode = computed<CreatorMode>(() => creatorState.value.mode)
+const activeModuleType = computed<ModuleType>(() => creatorState.value.moduleType)
+const lastModuleType = ref<ModuleType>(DEFAULT_MODULE_TYPE)
 
 watch(
-  () => route.query.focus,
-  (focus) => {
-    const f = String(focus || '')
-      .trim()
-      .toLowerCase()
-    if (f === 'hybrid') {
-      void router.replace({
-        name: 'workbench-unified',
-        query: { ...route.query, focus: 'employee' },
-      })
-      return
-    }
-    if (f === 'workflow') {
-      void router.replace({ name: 'workbench-unified', query: { ...route.query, focus: 'skill' } })
-      return
-    }
-    viewMode.value = routeFocus.value
+  activeModuleType,
+  (type) => {
+    if (viewMode.value === 'modules') lastModuleType.value = type
   },
   { immediate: true },
 )
 
-watch(routeFocus, (v) => {
-  viewMode.value = v
-})
+function buildCanonicalQuery(mode: CreatorMode, moduleType: ModuleType): Record<string, string | string[]> {
+  const query = { ...route.query } as Record<string, string | string[]>
+  delete query.module
+  delete query.moduleType
+  delete query.type
+  query.focus = mode === 'employee' ? 'employee' : 'modules'
+  if (mode === 'modules') query.type = moduleType
+  return query
+}
 
-function setViewMode(mode: string) {
-  if (!allowed.has(mode)) return
-  const query: Record<string, string | string[]> = { ...route.query } as Record<string, string | string[]>
-  query.focus = mode === 'workflow' ? 'skill' : mode
-  void router.replace({ name: 'workbench-unified', query })
+watch(
+  creatorState,
+  (state) => {
+    if (!state.needsCanonicalRedirect) return
+    void router.replace({
+      name: 'workbench-unified',
+      query: buildCanonicalQuery(state.mode, state.moduleType),
+    })
+  },
+  { immediate: true },
+)
+
+function setCreatorMode(mode: CreatorMode) {
+  void router.replace({
+    name: 'workbench-unified',
+    query: buildCanonicalQuery(mode, mode === 'modules' ? lastModuleType.value : activeModuleType.value),
+  })
+}
+
+function setModuleType(type: ModuleType) {
+  void router.replace({
+    name: 'workbench-unified',
+    query: buildCanonicalQuery('modules', type),
+  })
 }
 
 function onMobileViewChange(ev: Event) {
   const sel = ev.target as HTMLSelectElement | null
   const mode = String(sel?.value || '').trim()
-  if (mode) setViewMode(mode)
+  if (mode === 'employee' || mode === 'modules') setCreatorMode(mode)
+}
+
+function onMobileModuleChange(ev: Event) {
+  const sel = ev.target as HTMLSelectElement | null
+  const raw = String(sel?.value || '').trim()
+  const match = MODULE_TYPE_TABS.find((t) => t.type === raw)
+  if (match) setModuleType(match.type)
 }
 
 /** 管理类统一工作台：桌面端默认折叠聊天侧栏，留出能力货架/编排视图宽度 */
@@ -170,6 +212,21 @@ watch(
   padding-bottom: 2px;
 }
 
+.module-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  padding: 2px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
 .mode-tabs-mobile {
   display: none;
   align-items: center;
@@ -215,6 +272,29 @@ watch(
   color: rgba(240, 240, 245, 0.95);
   border: none;
   box-shadow: none;
+}
+
+.module-tab {
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(240, 240, 245, 0.45);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 180ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.module-tab:hover {
+  color: rgba(240, 240, 245, 0.78);
+}
+
+.module-tab--active {
+  background: rgba(129, 140, 248, 0.18);
+  color: rgba(240, 240, 245, 0.95);
 }
 
 .focus-layout {
@@ -267,6 +347,23 @@ html[data-workbench-theme='light'] .mode-tab:hover {
 
 html[data-workbench-theme='light'] .mode-tab--active {
   background: rgba(0, 113, 227, 0.08);
+  color: #1d1d1f;
+}
+
+html[data-workbench-theme='light'] .module-tabs {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+html[data-workbench-theme='light'] .module-tab {
+  color: #6e6e73;
+}
+
+html[data-workbench-theme='light'] .module-tab:hover {
+  color: #1d1d1f;
+}
+
+html[data-workbench-theme='light'] .module-tab--active {
+  background: rgba(0, 113, 227, 0.12);
   color: #1d1d1f;
 }
 

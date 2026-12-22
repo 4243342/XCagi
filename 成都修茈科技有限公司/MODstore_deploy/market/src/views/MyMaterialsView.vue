@@ -19,7 +19,7 @@
     <section class="mat-tts" aria-labelledby="mat-tts-title">
       <h2 id="mat-tts-title" class="mat-section-title">云端 TTS 试听</h2>
       <p class="mat-hint">
-        试听使用服务端 edge-tts。员工包内朗读请在「统一工作台 → 专注员工制作」中配置 <code>actions.voice_output</code> 等字段。
+        试听使用服务端 edge-tts。员工包内朗读请在「AI 员工制作」中配置 <code>actions.voice_output</code> 等字段。
       </p>
       <div class="mat-tts-row">
         <select v-model="ttsVoice" class="mat-select">
