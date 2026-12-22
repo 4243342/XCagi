@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端接通宿主 API 前缀与统一登录会话：生产构建默认设置 `window.__XCMAX_API_BASE__='/fhd-api'`（宿主同源页面请求经线上 nginx 反代到宿主 FHD 5100，市场端自有接口仍走同源 `/api`）；`vite.config.ts` 开发代理新增 `/fhd-api` 重写转发；市场端密码登录成功后异步调用宿主 `/api/auth/login` 建立宿主会话 Cookie，使宿主 `ChatView`、员工空间、设置页在市场域名下可用；构建与 auth/App 13 项测试通过。
 - 市场端账号/设置页改为宿主同源页面：`/account` 直接挂载宿主 `@host/views/SettingsView.vue`，与桌面端/管理端复用同一套账号资料、头像与设置界面；构建及 App/路由/视图矩阵 45 项测试通过。
 - 市场端「我的员工」页改为宿主同源页面：`/workbench/employees` 直接挂载宿主 `@host/views/EmployeeWorkspaceView.vue`，与产品或桌面端保持同一套员工空间界面；`market/vite.config.ts` 增加可选 `VITE_HOST_API_PROXY_TARGET` 开发代理，把 `/api/conversation`、`/api/conversations`、`/api/agent`、`/api/voice`、`/api/mods`、`/api/workspace`、`/api/planner`、`/api/settings` 路由到宿主后端，便于本地联调同源页面；构建与 App/路由/视图矩阵 45 项测试通过。
 - 市场端工作台首页切换为宿主同源页面：`/workbench/home` 直接挂载宿主 `@host/views/ChatView.vue`（含任务/会话面板、快捷话术、输入区，与桌面端/管理端同一套源码），入口同时装载宿主 `@host/i18n` 与宿主全局样式 `host-styles` 列表（`src/host-styles.ts`）；修复 `scripts/link-host-deps.mjs` 的相对路径层级与软链存在性判断；`vitest.config.ts` 同步宿主 `@/` 按 importer 解析、`@mod-*` 别名与宿主依赖内联；`UnifiedWorkbenchView` 重定向增加命名路由存在性保护。实测市场端本地 dev 可渲染宿主 ChatView（任务/会话面板与快捷话术）、`npm run build` 通过，相关 54 项测试通过。

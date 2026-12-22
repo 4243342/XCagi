@@ -62,9 +62,17 @@ const hostApiProxyTarget = (process.env.VITE_HOST_API_PROXY_TARGET || '').trim()
 const HOST_API_PREFIXES = ['/api/conversation', '/api/conversations', '/api/agent', '/api/voice', '/api/mods', '/api/workspace', '/api/planner', '/api/settings'] as const
 function buildHostApiProxy() {
   if (!hostApiProxyTarget) return {}
-  return Object.fromEntries(
-    HOST_API_PREFIXES.map((prefix) => [prefix, { target: hostApiProxyTarget, changeOrigin: true, ws: true }]),
-  )
+  return {
+    '/fhd-api': {
+      target: hostApiProxyTarget,
+      changeOrigin: true,
+      ws: true,
+      rewrite: (reqPath: string) => reqPath.replace(/^\/fhd-api/, '') || '/',
+    },
+    ...Object.fromEntries(
+      HOST_API_PREFIXES.map((prefix) => [prefix, { target: hostApiProxyTarget, changeOrigin: true, ws: true }]),
+    ),
+  }
 }
 
 export function normalizeBase(raw: string | undefined): string {

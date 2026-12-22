@@ -177,9 +177,29 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function establishHostSession(usernameValue: string, password: string): Promise<void> {
+    if (typeof fetch === 'undefined') return
+    const base =
+      String((import.meta.env.VITE_HOST_API_BASE as string | undefined) || '').trim() ||
+      (import.meta.env.PROD ? '/fhd-api' : '')
+    if (!base) return
+    try {
+      await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: usernameValue, password, account_kind: 'enterprise' }),
+      })
+    } catch {
+      /* 宿主登录态同步失败不影响市场端已成功的登录，下次请求按宿主接口鉴权结果为准 */
+    }
+  }
+
   async function loginWithPassword(usernameValue: string, password: string): Promise<unknown> {
     const res = await api.login(usernameValue, password)
     await refreshSession(true)
+    // 统一账户体系：密码登录成功后同步建立宿主会话 Cookie，宿主同源页面（/fhd-api）直接可用
+    void establishHostSession(usernameValue, password)
     return res
   }
 
