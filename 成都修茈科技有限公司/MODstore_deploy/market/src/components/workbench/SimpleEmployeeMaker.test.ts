@@ -172,6 +172,19 @@ describe('SimpleEmployeeMaker', () => {
     expect(brief).toContain('用户提出退款时必须转人工客服处理')
   })
 
+  it('accepts more than 8 reference files without a count limit', async () => {
+    const wrapper = mount(SimpleEmployeeMaker)
+    const input = wrapper.find('[data-testid="maker-file-input"]')
+    const picked = Array.from(
+      { length: 12 },
+      (_, i) => new File([`content-${i}`], `doc-${i}.txt`, { type: 'text/plain' }),
+    )
+    Object.defineProperty(input.element, 'files', { value: picked, configurable: true })
+    await input.trigger('change')
+    expect(wrapper.findAll('.maker-file')).toHaveLength(12)
+    expect(wrapper.find('.maker-error').exists()).toBe(false)
+  })
+
   it('lets the user remove an uploaded file', async () => {
     const wrapper = mount(SimpleEmployeeMaker)
     const input = wrapper.find('[data-testid="maker-file-input"]')
