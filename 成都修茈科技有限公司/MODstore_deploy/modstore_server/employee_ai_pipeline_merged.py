@@ -95,49 +95,261 @@ class PricingHint:
     reasoning: str
 
 
-def _parse_json(text: str) -> _facade().Tuple[_facade().Optional[_facade().Any], str]:
-    raw = (
-        _facade()
-        .re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=_facade().re.I)
-        .strip()
-    )
-    raw = _facade()._strip_json_fence(raw)
-    try:
-        return (_facade().json.loads(raw), "")
-    except _facade().json.JSONDecodeError as first_err:
-        fence = _facade().re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", raw, flags=_facade().re.I)
-        candidates = [fence.group(1).strip()] if fence else []
-        spans = []
-        for open_ch, close_ch in (("{", "}"), ("[", "]")):
-            start = raw.find(open_ch)
-            end = raw.rfind(close_ch)
-            if 0 <= start < end:
-                spans.append((start, raw[start : end + 1]))
-        spans.sort(key=lambda item: item[0])
-        candidates.extend(text for _, text in spans)
-        for candidate in candidates:
-            try:
-                return (_facade().json.loads(candidate), "")
-            except _facade().json.JSONDecodeError:
+def _strip_think_blocks(text: str) -> str:
+    raw = str(text or "").replace("\ufeff", "")
+    for tag in ("think", "thinking"):
+        raw = _facade().re.sub(
+            rf"<{tag}>[\s\S]*?</{tag}>", "", raw, flags=_facade().re.I
+        )
+    return raw.strip()
+
+
+def _balanced_json_candidates(text: str) -> _facade().List[str]:
+    spans: list[tuple[int, int]] = []
+    n = len(text)
+    for start in range(n):
+        if text[start] not in "{[":
+            continue
+        stack: list[str] = []
+        in_str = False
+        esc = False
+        for i in range(start, n):
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
                 continue
-        return (None, f"JSON 解析失败: {first_err}")
+            if ch == '"':
+                in_str = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]":
+                if not stack:
+                    break
+                opener = stack.pop()
+                if (opener == "{" and ch != "}") or (opener == "[" and ch != "]"):
+                    break
+                if not stack:
+                    spans.append((start, i + 1))
+                    break
+    spans.sort(key=lambda item: (-(item[1] - item[0]), item[0]))
+    seen: set[str] = set()
+    out: list[str] = []
+    for a, b in spans:
+        cand = text[a:b]
+        if cand not in seen:
+            seen.add(cand)
+            out.append(cand)
+    return out
+
+
+def _parse_json(text: str) -> _facade().Tuple[_facade().Optional[_facade().Any], str]:
+    raw = _strip_think_blocks(text)
+    if not raw:
+        return (None, "JSON 解析失败: 模型返回为空")
+    raw = _facade()._strip_json_fence(raw)
+    candidates: list[str] = [raw]
+    for match in _facade().re.finditer(
+        r"```(?:json)?\s*([\s\S]*?)\s*```", raw, flags=_facade().re.I
+    ):
+        candidates.append(match.group(1).strip())
+    candidates.extend(_balanced_json_candidates(raw))
+    for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        start = raw.find(open_ch)
+        end = raw.rfind(close_ch)
+        if 0 <= start < end:
+            candidates.append(raw[start : end + 1])
+    first_err: _facade().Optional[_facade().Any] = None
+    seen: set[str] = set()
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        attempts = [candidate]
+        normalized = _facade().re.sub(r",\s*([}\]])", r"\1", candidate)
+        if normalized != candidate:
+            attempts.append(normalized)
+        for attempt in attempts:
+            try:
+                return (_facade().json.loads(attempt), "")
+            except _facade().json.JSONDecodeError as exc:
+                if first_err is None:
+                    first_err = exc
+                continue
+    return (None, f"JSON 解析失败: {first_err or '无法解析为 JSON'}")
+
+
+def _unwrap_json_object(obj: dict[str, _facade().Any]) -> dict[str, _facade().Any]:
+    if len(obj) != 1:
+        return obj
+    key, only = next(iter(obj.items()))
+    wrapper_keys = {
+        "data",
+        "result",
+        "response",
+        "output",
+        "json",
+        "content",
+        "manifest",
+        "intent",
+        "design",
+        "employee_config_v2",
+        "skills",
+    }
+    if str(key).lower() in wrapper_keys and isinstance(only, dict):
+        return only
+    return obj
+
+
+def _coerce_json_object(data: _facade().Any) -> _facade().Optional[dict[str, _facade().Any]]:
+    if isinstance(data, dict):
+        return _unwrap_json_object(data)
+    if isinstance(data, str):
+        inner, err = _parse_json(data)
+        if not err:
+            return _coerce_json_object(inner)
+        return None
+    if isinstance(data, list):
+        dicts = [item for item in data if isinstance(item, dict)]
+        if dicts:
+            best = max(dicts, key=lambda item: len(item))
+            return _unwrap_json_object(best)
+        for item in data:
+            if isinstance(item, str):
+                inner, err = _parse_json(item)
+                if not err:
+                    coerced = _coerce_json_object(inner)
+                    if coerced is not None:
+                        return coerced
+    return None
+
+
+def _coerce_json_array(data: _facade().Any) -> _facade().Optional[list[_facade().Any]]:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("skills", "items", "data", "result", "list"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return value
+        return None
+    if isinstance(data, str):
+        inner, err = _parse_json(data)
+        if not err:
+            return _coerce_json_array(inner)
+    return None
+
+
+def _log_json_issue(label: str, content: str, reason: str) -> None:
+    logging.getLogger(__name__).warning(
+        "employee_ai_pipeline JSON issue stage=%s reason=%s head=%r",
+        label,
+        reason,
+        str(content or "")[:300],
+    )
+
+
+async def _chat_json_object(
+    llm: _facade().LlmClient,
+    messages: _facade().List[_facade().Dict[str, str]],
+    *,
+    max_tokens: int,
+    label: str,
+) -> _facade().Tuple[_facade().Optional[dict[str, _facade().Any]], str]:
+    content = await llm.chat(messages, max_tokens=max_tokens)
+    data, err = _parse_json(content)
+    obj = _coerce_json_object(data) if not err else None
+    if obj is not None:
+        return (obj, "")
+    if not err:
+        err = "LLM 须返回 JSON 对象"
+    _log_json_issue(label, content, err)
+    try:
+        repaired = await llm.chat(
+            [
+                *messages,
+                {"role": "assistant", "content": str(content or "")[-4000:]},
+                {
+                    "role": "user",
+                    "content": (
+                        f"你上一条回复不是合法的 JSON 对象（{err}）。"
+                        "不要输出解释、思考过程或 markdown 围栏，只输出一个完整的 JSON 对象。"
+                    ),
+                },
+            ],
+            max_tokens=max_tokens,
+        )
+    except Exception:
+        return (None, err)
+    data2, err2 = _parse_json(repaired)
+    obj2 = _coerce_json_object(data2) if not err2 else None
+    if obj2 is not None:
+        return (obj2, "")
+    final_err = err2 or err or "LLM 须返回 JSON 对象"
+    _log_json_issue(label, repaired, final_err)
+    return (None, final_err)
+
+
+async def _chat_json_array(
+    llm: _facade().LlmClient,
+    messages: _facade().List[_facade().Dict[str, str]],
+    *,
+    max_tokens: int,
+    label: str,
+) -> _facade().Tuple[_facade().Optional[list[_facade().Any]], str]:
+    content = await llm.chat(messages, max_tokens=max_tokens)
+    data, err = _parse_json(content)
+    arr = _coerce_json_array(data) if not err else None
+    if arr is not None:
+        return (arr, "")
+    if not err:
+        err = "须返回 JSON 数组"
+    _log_json_issue(label, content, err)
+    try:
+        repaired = await llm.chat(
+            [
+                *messages,
+                {"role": "assistant", "content": str(content or "")[-4000:]},
+                {
+                    "role": "user",
+                    "content": (
+                        f"你上一条回复不是合法的 JSON 数组（{err}）。"
+                        "不要输出解释、思考过程或 markdown 围栏，只输出一个完整的 JSON 数组。"
+                    ),
+                },
+            ],
+            max_tokens=max_tokens,
+        )
+    except Exception:
+        return (None, err)
+    data2, err2 = _parse_json(repaired)
+    arr2 = _coerce_json_array(data2) if not err2 else None
+    if arr2 is not None:
+        return (arr2, "")
+    final_err = err2 or err or "须返回 JSON 数组"
+    _log_json_issue(label, repaired, final_err)
+    return (None, final_err)
 
 
 async def stage_parse_intent(
     brief: str, llm: _facade().LlmClient
 ) -> _facade().Tuple[_facade().Optional[Intent], str]:
-    content = await llm.chat(
+    data, err = await _chat_json_object(
+        llm,
         [
             {"role": "system", "content": _facade()._SYS_PARSE_INTENT},
             {"role": "user", "content": brief},
         ],
         max_tokens=8192,
+        label="parse_intent",
     )
-    data, err = _facade()._parse_json(content)
-    if err:
-        return (None, err)
-    if not isinstance(data, dict):
-        return (None, "LLM 须返回 JSON 对象")
+    if err or data is None:
+        return (None, err or "LLM 须返回 JSON 对象")
     raw_id = (
         _facade().re.sub("[^a-z0-9\\-_]", "-", str(data.get("id") or "").lower().strip()).strip("-")
     )
@@ -209,21 +421,22 @@ async def stage_resolve_workflow(
     ]
     msg = f"员工意图：{intent.role}（{intent.scenario}）\n候选工作流：{_facade().json.dumps(cands, ensure_ascii=False)}"
     try:
-        content = await asyncio.wait_for(
-            llm.chat(
+        data, err = await asyncio.wait_for(
+            _chat_json_object(
+                llm,
                 [
                     {"role": "system", "content": _facade()._SYS_RANK_WORKFLOW},
                     {"role": "user", "content": msg},
                 ],
                 max_tokens=1024,
+                label="resolve_workflow",
             ),
             timeout=stage_timeout,
         )
     except TimeoutError:
         return (None, f"工作流匹配超时（{int(stage_timeout)}s），请重试")
-    data, err = _facade()._parse_json(content)
-    if err:
-        return (None, err)
+    if err or data is None:
+        return (None, err or "LLM 须返回 JSON 对象")
     best_idx = int(data.get("best_index", -1))
     score = float(data.get("score", 0.0))
     if 0 <= best_idx < len(eligible_workflows) and score >= score_threshold:
@@ -275,18 +488,17 @@ async def stage_design_v2(
                 [_facade().asdict(s) for s in suggested_skills[:6]], ensure_ascii=False
             )
         )
-    content = await llm.chat(
+    data, err = await _chat_json_object(
+        llm,
         [
             {"role": "system", "content": _facade()._SYS_DESIGN_V2},
             {"role": "user", "content": "\n".join(ctx_parts)},
         ],
         max_tokens=16384,
+        label="design_v2",
     )
-    data, err = _facade()._parse_json(content)
-    if err:
-        return (None, err)
-    if not isinstance(data, dict):
-        return (None, "LLM 须返回 JSON 对象")
+    if err or data is None:
+        return (None, err or "LLM 须返回 JSON 对象")
     actions = data.get("actions") or {"handlers": ["llm_md"]}
     if not isinstance(actions, dict):
         actions = {"handlers": ["llm_md"]}
@@ -449,18 +661,17 @@ async def stage_suggest_skills(
     intent: Intent, llm: _facade().LlmClient
 ) -> _facade().Tuple[_facade().List[SuggestedSkill], str]:
     ctx = f"角色：{intent.role}\n场景：{intent.scenario}\n行业：{intent.industry}"
-    content = await llm.chat(
+    data, err = await _chat_json_array(
+        llm,
         [
             {"role": "system", "content": _facade()._SYS_SUGGEST_SKILLS},
             {"role": "user", "content": ctx},
         ],
         max_tokens=8192,
+        label="suggest_skills",
     )
-    data, err = _facade()._parse_json(content)
-    if err:
-        return ([], err)
-    if not isinstance(data, list):
-        return ([], "须返回 JSON 数组")
+    if err or data is None:
+        return ([], err or "须返回 JSON 数组")
     skills: _facade().List[SuggestedSkill] = []
     for item in data[:8]:
         if isinstance(item, dict) and item.get("name"):
@@ -485,18 +696,17 @@ async def stage_suggest_pricing(
 ) -> _facade().Tuple[_facade().Optional[PricingHint], str]:
     handlers = list(v2.actions.get("handlers") or [])
     ctx = f"角色：{intent.role}\n行业：{intent.industry}\n复杂度：{intent.complexity}\n技能数：{len(skills)}\n已启用功能：{', '.join(handlers)}"
-    content = await llm.chat(
+    data, err = await _chat_json_object(
+        llm,
         [
             {"role": "system", "content": _facade()._SYS_SUGGEST_PRICING},
             {"role": "user", "content": ctx},
         ],
         max_tokens=4096,
+        label="suggest_pricing",
     )
-    data, err = _facade()._parse_json(content)
-    if err:
-        return (None, err)
-    if not isinstance(data, dict):
-        return (None, "须返回 JSON 对象")
+    if err or data is None:
+        return (None, err or "须返回 JSON 对象")
     return (
         _facade().PricingHint(
             tier=str(data.get("tier") or "free"),
@@ -1064,18 +1274,17 @@ async def refine_system_prompt(
 ) -> _facade().Tuple[_facade().Optional[_facade().Dict[str, str]], str]:
     """LLM-improve a system prompt and explain the changes."""
     ctx = f"角色背景：{role_context}\n\n当前 system prompt：\n{current_prompt}\n\n优化指令：{instruction}"
-    content = await llm.chat(
+    data, err = await _chat_json_object(
+        llm,
         [
             {"role": "system", "content": _facade()._SYS_REFINE_PROMPT},
             {"role": "user", "content": ctx},
         ],
         max_tokens=2048,
+        label="refine_prompt",
     )
-    data, err = _facade()._parse_json(content)
-    if err:
-        return (None, err)
-    if not isinstance(data, dict):
-        return (None, "须返回 JSON 对象")
+    if err or data is None:
+        return (None, err or "须返回 JSON 对象")
     improved = str(data.get("improved_prompt") or "").strip()
     if not improved:
         return (None, "LLM 未返回优化后的 prompt")

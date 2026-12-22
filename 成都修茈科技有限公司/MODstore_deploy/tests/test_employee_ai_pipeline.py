@@ -824,7 +824,9 @@ async def test_pipeline_stage1_failure_aborts():
 @pytest.mark.asyncio
 async def test_pipeline_skills_error_non_fatal():
     """Skills stage error should not abort the pipeline."""
-    llm = StubLlmClient([INTENT_JSON, RANK_JSON_MATCH, "not-json-array", V2_JSON, PRICING_JSON])
+    llm = StubLlmClient(
+        [INTENT_JSON, RANK_JSON_MATCH, "not-json-array", "still-not-json-array", V2_JSON, PRICING_JSON]
+    )
     events: list = []
 
     async def on_event(ev):
@@ -857,6 +859,36 @@ def test_parse_json_handles_think_tags_and_embedded_payloads():
     arr, err = _parse_json('推荐技能：[{"name":"查订单","brief":"查物流"}] 以上。')
     assert err == ""
     assert arr == [{"name": "查订单", "brief": "查物流"}]
+
+    data, err = _parse_json('说明里有个 {不是json}，正式结果：{"id":"cs-bot","tags":["a","b",],}')
+    assert err == ""
+    assert data == {"id": "cs-bot", "tags": ["a", "b"]}
+
+
+@pytest.mark.asyncio
+async def test_stage_design_v2_accepts_wrapped_or_encoded_object():
+    llm = StubLlmClient([json.dumps([json.loads(V2_JSON)])])
+    v2, err = await stage_design_v2(SAMPLE_INTENT, None, llm)
+    assert err == ""
+    assert v2 is not None
+    assert v2.perception["type"] == "document"
+
+    llm2 = StubLlmClient([json.dumps(V2_JSON)])
+    v2b, err2 = await stage_design_v2(SAMPLE_INTENT, None, llm2)
+    assert err2 == ""
+    assert v2b is not None
+    assert v2b.perception["type"] == "document"
+
+
+@pytest.mark.asyncio
+async def test_stage_design_v2_retries_when_llm_returns_prose():
+    llm = StubLlmClient(["好的，下面是员工设计：", V2_JSON])
+    v2, err = await stage_design_v2(SAMPLE_INTENT, None, llm)
+    assert err == ""
+    assert v2 is not None
+    assert v2.perception["type"] == "document"
+    assert len(llm.calls) == 2
+    assert "不是合法的 JSON 对象" in llm.calls[1]["messages"][-1]["content"]
 
 
 def test_employee_draft_body_accepts_attachments_over_8000_chars():
