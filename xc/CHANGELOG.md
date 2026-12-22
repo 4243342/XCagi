@@ -1,4 +1,5 @@
 ## Unreleased
+- 精简「制作 AI 员工」页面信息密度（克制改版）：去掉冗余说明副标题、步骤圆圈角标、「可选」后缀与基础记忆顶栏教学条；需求页收起可选「转人工通知」Webhook 到默认折叠的「更多设置」里，移除与顶部标签重复的次按钮，统一为单张清爽卡片和单一主操作「生成员工」；记忆页与空状态精简重复指引文案。
 - 修复 `test_workbench_components.py` 中硬编码 30MB 上传上限导致 `public-advisor-api` 失败的问题，改为复用 `MAX_UPLOAD_BYTES` / `READ_CHUNK_BYTES`（对齐 `#3282` 的 100MB 上限）。
 - 修复自动知识召回超长输入被静默截断到 4000 字符仍标「已完成检索」的问题：统一复用 `AUTOMATIC_QUERY_CHAR_LIMIT` / `bounded_recall_query`，截断时原目标证据回执记录实际检索前缀、`query_truncated`、`original_query_length` 且错误码标为 `recall_query_truncated`，对话入口标 `chat_knowledge_incomplete=True`，并抑制截断前缀空命中污染知识缺口；显式选库与预算、权限围栏保持不变（#3258）。
 - 修复市场页未登录操作提示测试与 `authPrompt` 登录引导条对齐，避免红框报错与引导条重复；修复 `MODstore_deploy` 两处 `isort` 格式问题；收紧方案估价口径：清单混有未核价 `custom / pending_custom` 项时不再误标「项目预估总价」，并让 `priced_plan` 复用 `parse_delivery_plan`（#3248）。

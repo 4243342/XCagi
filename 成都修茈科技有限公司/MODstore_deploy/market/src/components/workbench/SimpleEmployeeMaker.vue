@@ -1,23 +1,15 @@
 <template>
   <section class="simple-maker" aria-label="制作 AI 员工">
-    <header class="simple-maker__top">
-      <div>
-        <h1 class="simple-maker__title">制作 AI 员工</h1>
-        <p class="simple-maker__sub">写清要做什么就能直接生成；想让它记住公司规矩，再去「基础记忆」（可选）。</p>
-      </div>
+    <header class="simple-maker__top" :class="{ 'simple-maker__top--wide': activeTab === 'memory' }">
+      <h1 class="simple-maker__title">制作 AI 员工</h1>
       <nav class="simple-maker__tabs" role="tablist" aria-label="员工制作步骤">
         <button
-          v-for="(tab, index) in tabs"
+          v-for="tab in tabs"
           :key="tab.key"
           type="button"
           role="tab"
           class="maker-tab"
-          :class="{
-            'maker-tab--active': activeTab === tab.key,
-            'maker-tab--optional': tab.key === 'memory' && !baseMemories.length,
-          }"
-          :data-step="index + 1"
-          :data-opt="tab.key === 'memory' && !baseMemories.length ? '可选' : undefined"
+          :class="{ 'maker-tab--active': activeTab === tab.key }"
           :aria-selected="activeTab === tab.key"
           @click="activeTab = tab.key"
         >
@@ -30,9 +22,8 @@
 
     <!-- 需求与文件 -->
     <div v-show="activeTab === 'requirement'" class="simple-maker__body">
-      <div class="maker-card">
+      <div class="maker-card maker-card--narrow">
         <div class="maker-templates" role="group" aria-label="常见员工模板">
-          <span class="maker-templates__label">从模板快速开始：</span>
           <button
             v-for="tpl in QUICK_TEMPLATES"
             :key="tpl.label"
@@ -45,42 +36,54 @@
           </button>
         </div>
 
-        <label class="field-label" for="maker-requirement">你希望这个员工帮你做什么？</label>
+        <label class="sr-only" for="maker-requirement">描述这个员工要做什么</label>
         <textarea
           id="maker-requirement"
           v-model="requirement"
           class="field-textarea maker-requirement"
-          rows="6"
+          rows="5"
           :disabled="busy"
-          placeholder="例如：做一个电商售后客服员工，负责查订单、解释退换货政策，遇到退款或投诉直接转人工…"
+          placeholder="描述这个员工要做什么，例如：查订单、答退换货，退款转人工…"
         />
 
-        <div class="maker-upload">
-          <input
-            ref="fileInputRef"
-            type="file"
-            class="maker-file-input"
-            data-testid="maker-file-input"
-            :accept="DIRECT_AND_VISION_ACCEPT"
-            multiple
-            :disabled="busy"
-            @change="onFilesChange"
-          />
-          <button type="button" class="btn maker-upload__btn" :disabled="busy" @click="openFilePicker">＋ 上传参考资料（可选）</button>
-          <span class="maker-hint">产品手册、规则文档等，单个 ≤ 100MB，数量不限</span>
-        </div>
+        <div class="maker-utility-row">
+          <div class="maker-upload">
+            <input
+              ref="fileInputRef"
+              type="file"
+              class="maker-file-input"
+              data-testid="maker-file-input"
+              :accept="DIRECT_AND_VISION_ACCEPT"
+              multiple
+              :disabled="busy"
+              @change="onFilesChange"
+            />
+            <button
+              type="button"
+              class="btn maker-upload__btn"
+              :disabled="busy"
+              title="支持 PDF / Word / Excel / 图片 / TXT，单个 ≤ 100MB"
+              @click="openFilePicker"
+            >
+              ＋ 上传资料
+            </button>
+            <span class="maker-hint">≤ 100MB</span>
+          </div>
 
-        <div class="maker-handoff">
-          <label class="field-label" for="maker-handoff">转人工通知（可选）</label>
-          <input
-            id="maker-handoff"
-            v-model="handoffWebhook"
-            class="field-input"
-            type="url"
-            :disabled="busy"
-            placeholder="企业微信群机器人 Webhook URL；员工判断需转人工时自动通知"
-          />
-          <span class="maker-hint">留空则不发送通知，只在回复里标注转人工。</span>
+          <details class="maker-more">
+            <summary class="maker-more__summary">更多设置</summary>
+            <div class="maker-handoff">
+              <label class="field-label" for="maker-handoff">转人工通知</label>
+              <input
+                id="maker-handoff"
+                v-model="handoffWebhook"
+                class="field-input"
+                type="url"
+                :disabled="busy"
+                placeholder="企业微信群机器人 Webhook URL"
+              />
+            </div>
+          </details>
         </div>
 
         <ul v-if="files.length" class="maker-files" aria-label="已选文件">
@@ -94,17 +97,14 @@
         </ul>
 
         <p v-if="baseMemories.length" class="maker-memory-hint">
-          已添加 {{ baseMemories.length }} 条基础记忆，生成员工时会自动带上。
-          <button type="button" class="maker-link" @click="activeTab = 'memory'">查看或修改</button>
+          已添加 {{ baseMemories.length }} 条记忆
+          <button type="button" class="maker-link" @click="activeTab = 'memory'">查看</button>
         </p>
         <p v-if="errorText" class="maker-error" role="alert">{{ errorText }}</p>
 
         <div class="maker-actions">
-          <button type="button" class="btn maker-secondary-btn" :disabled="busy" @click="activeTab = 'memory'">
-            先补充规矩 / 记忆（可选）
-          </button>
           <button type="button" class="btn btn-primary maker-submit" :disabled="busy || !requirement.trim()" @click="submit">
-            {{ busy ? '生成中…' : '开始生成员工' }}
+            {{ busy ? '生成中…' : '生成员工' }}
           </button>
         </div>
       </div>
@@ -112,16 +112,10 @@
 
     <!-- 基础记忆 -->
     <div v-show="activeTab === 'memory'" class="simple-maker__body">
-      <div class="maker-card memory-guide">
-        <span><strong>可选步骤：</strong>让员工提前记住公司规矩、话术或禁用项。不会整理也没关系，可以直接点「手动添加」或和左侧 AI 聊完点「总结成基础记忆」。</span>
-      </div>
       <div class="memory-layout">
         <div class="maker-card memory-chat">
           <div class="maker-card__head">
-            <div>
-              <h2 class="maker-card__title">让 AI 帮你整理记忆</h2>
-              <p class="maker-card__sub">① 聊几句或传资料 → ② 点「总结成基础记忆」→ ③ 在右侧确认写入。</p>
-            </div>
+            <h2 class="maker-card__title">AI 整理</h2>
           </div>
 
           <BubbleList
@@ -141,14 +135,14 @@
               @upload-change="onMemoryAttachUpload"
               @delete-card="onMemoryAttachDelete"
             />
-            <span class="maker-hint">支持 PDF / Word / Excel / TXT / 图片（单个 ≤ 100MB，最多 6 个），生成员工时写入员工专属知识库</span>
+            <span class="maker-hint">≤ 100MB · 最多 6 个</span>
           </div>
 
           <div class="memory-compose">
             <XSender
               ref="memorySenderRef"
               class="memory-sender"
-              placeholder="告诉 AI 要记住什么，比如：退款必须转人工、发货时效 48 小时…"
+              placeholder="输入业务规则或话术…"
               :loading="memoryThinking"
               :disabled="memoryBusy"
               :clearable="true"
@@ -166,10 +160,7 @@
 
         <div class="maker-card memory-side">
           <div class="maker-card__head maker-card__head--row">
-            <div>
-              <h2 class="maker-card__title">要记住的规则</h2>
-              <p class="maker-card__sub">确认后会在生成员工时一并带入。</p>
-            </div>
+            <h2 class="maker-card__title">规则列表</h2>
             <button type="button" class="btn maker-secondary-btn maker-btn-sm" :disabled="memoryBusy" @click="addManualMemoryDraft">
               ＋ 手动添加
             </button>
@@ -184,7 +175,7 @@
               :disabled="memoryBusy"
               @click="addQuickRule(rule)"
             >
-              ＋ {{ rule.title }}
+              {{ rule.title }}
             </button>
           </div>
 
@@ -192,13 +183,13 @@
             <div v-for="m in memoryDrafts" :key="m.id" class="memory-draft">
               <label class="memory-draft__check">
                 <input v-model="m.enabled" type="checkbox" />
-                <input v-model="m.title" class="field-input memory-draft__title" placeholder="规则标题（如：退款转人工）" />
+                <input v-model="m.title" class="field-input memory-draft__title" placeholder="规则标题" />
                 <select v-model="m.category" class="field-select memory-draft__cat">
                   <option v-for="c in MEMORY_CATEGORIES" :key="c" :value="c">{{ c }}</option>
                 </select>
                 <button type="button" class="maker-icon-btn" aria-label="删除记忆" @click="removeDraft(m.id)">✕</button>
               </label>
-              <textarea v-model="m.content" class="field-textarea" rows="2" placeholder="具体内容（如：用户提出退款或赔偿时必须转人工客服处理）" />
+              <textarea v-model="m.content" class="field-textarea" rows="2" placeholder="具体内容" />
             </div>
             <div class="maker-actions">
               <button type="button" class="btn btn-primary" :disabled="memoryBusy || !enabledDrafts.length" @click="confirmMemories">
@@ -208,8 +199,8 @@
           </div>
           <Welcome
             v-else
-            title="还没有待确认的规则"
-            description="点上方「＋ 手动添加」或常见规则，或在左侧让 AI 总结后确认。"
+            title="暂无规则"
+            description=""
             variant="borderless"
             class="memory-welcome"
           />
@@ -228,24 +219,17 @@
           <p v-if="memoryNotice" class="memory-notice">{{ memoryNotice }}</p>
         </div>
       </div>
-      <div class="maker-memory-footer">
-        <button type="button" class="btn maker-secondary-btn" @click="activeTab = 'requirement'">← 返回需求页</button>
-        <button
-          v-if="requirement.trim()"
-          type="button"
-          class="btn btn-primary"
-          :disabled="busy"
-          @click="submit"
-        >
-          {{ busy ? '生成中…' : '带着这些记忆生成员工' }}
+      <div v-if="requirement.trim()" class="maker-memory-footer">
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="submit">
+          {{ busy ? '生成中…' : '生成员工' }}
         </button>
       </div>
     </div>
 
     <!-- 生成结果 -->
     <div v-show="activeTab === 'draft'" class="simple-maker__body">
-      <div v-if="!hasDraft" class="maker-card maker-empty-draft">
-        <p>还没有生成员工。</p>
+      <div v-if="!hasDraft" class="maker-card maker-card--narrow maker-empty-draft">
+        <p>还没有生成员工</p>
         <button type="button" class="btn btn-primary" @click="activeTab = 'requirement'">去填写需求</button>
       </div>
       <EmployeeAiDraftReview
@@ -258,7 +242,7 @@
       />
       <div v-if="onboardSteps.length" class="maker-onboard" aria-live="polite">
         <div class="maker-onboard__head">
-          <strong>上岗流水线</strong>
+          <strong>上岗进度</strong>
           <span v-if="onboardSummary" class="maker-onboard__summary">{{ onboardSummary }}</span>
         </div>
         <ol class="maker-onboard__steps">
@@ -972,28 +956,31 @@ async function confirmMemories() {
 .simple-maker__top {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.6rem 1rem;
-  padding: 0.5rem 1rem 0.25rem;
+  gap: 0.75rem 1rem;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 1.1rem 1rem 0.4rem;
+  box-sizing: border-box;
+}
+
+.simple-maker__top--wide {
+  max-width: 1100px;
 }
 
 .simple-maker__title {
-  margin: 0 0 0.2rem;
-  font-size: 1.1rem;
+  margin: 0;
+  font-size: 1.125rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--maker-text);
 }
 
-.simple-maker__sub {
-  margin: 0;
-  font-size: 12px;
-  color: var(--maker-muted);
-}
-
 .simple-maker__tabs {
-  display: flex;
-  gap: 2px;
+  display: inline-flex;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
@@ -1012,27 +999,6 @@ async function confirmMemories() {
   gap: 6px;
 }
 
-.maker-tab::before {
-  content: attr(data-step);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--maker-muted);
-}
-
-.maker-tab--optional::after {
-  content: attr(data-opt);
-  font-size: 11px;
-  color: var(--maker-muted);
-  opacity: 0.85;
-}
-
 .maker-tab:hover {
   background: var(--maker-accent-soft);
   color: var(--maker-text-2);
@@ -1042,11 +1008,6 @@ async function confirmMemories() {
   background: var(--maker-accent-soft);
   border-color: var(--maker-accent);
   color: var(--maker-text);
-}
-
-.maker-tab--active::before {
-  background: var(--maker-accent);
-  color: #fff;
 }
 
 .maker-tab__badge {
@@ -1061,16 +1022,33 @@ async function confirmMemories() {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 0.75rem 1rem 1.25rem;
+  padding: 0.75rem 1rem 1.75rem;
 }
 
 .maker-card {
   max-width: 920px;
   margin: 0 auto;
-  padding: 1rem 1.1rem;
+  padding: 1.15rem 1.25rem;
   border-radius: var(--maker-radius);
   background: var(--maker-card-bg);
   border: 1px solid var(--maker-card-border);
+}
+
+.maker-card--narrow {
+  max-width: 720px;
+  padding: 1.4rem 1.5rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .maker-card__head {
@@ -1128,12 +1106,52 @@ async function confirmMemories() {
   min-height: 140px;
 }
 
+.maker-utility-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin-top: 0.85rem;
+}
+
 .maker-upload {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.75rem;
+  gap: 0.5rem;
+}
+
+.maker-more {
+  margin-left: auto;
+}
+
+.maker-more[open] {
+  flex: 1 0 100%;
+  margin-left: 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--maker-card-border);
+}
+
+.maker-more__summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--maker-muted);
+  user-select: none;
+}
+
+.maker-more__summary::-webkit-details-marker {
+  display: none;
+}
+
+.maker-more__summary:hover {
+  color: var(--maker-text-2);
+}
+
+.maker-more[open] .maker-more__summary {
+  margin-bottom: 0.5rem;
+  color: var(--maker-text-2);
 }
 
 .maker-file-input {
@@ -1416,11 +1434,6 @@ async function confirmMemories() {
   margin-bottom: 0.75rem;
 }
 
-.maker-templates__label {
-  font-size: 12px;
-  color: var(--maker-muted);
-}
-
 .maker-chip {
   border: 1px solid var(--maker-input-border);
   border-radius: 999px;
@@ -1468,22 +1481,11 @@ async function confirmMemories() {
   gap: 0.75rem;
 }
 
-.memory-guide {
-  max-width: 1100px;
-  margin: 0 auto 0.75rem;
-  padding: 0.6rem 0.9rem;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--maker-text-2);
-  background: var(--maker-accent-soft);
-  border-color: var(--maker-accent);
-}
-
 .maker-memory-footer {
   max-width: 1100px;
   margin: 0.85rem auto 0;
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   gap: 0.75rem;
 }
@@ -1496,7 +1498,6 @@ async function confirmMemories() {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-  margin-top: 0.75rem;
 }
 
 .maker-onboard {
