@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { api, clearAuthTokens } from '../api'
 import { ApiError } from '../infrastructure/http/client'
-import { getAccessToken } from '../infrastructure/storage/tokenStore'
+import { getAccessToken, persistMarketSessionUser } from '../infrastructure/storage/tokenStore'
 import { buildLevelProfileDict, normalizeMeResponse } from '../domain/accountLevel'
 import type { CurrentUser } from '../domain/auth/types'
 import { asUnknownRecord } from '../utils/typeNarrowing'
@@ -155,6 +155,7 @@ export const useAuthStore = defineStore('auth', () => {
         level_profile:
           me.level_profile && typeof me.level_profile === 'object' ? (me.level_profile as CurrentUser['level_profile']) : undefined,
       }
+      persistMarketSessionUser(user.value)
       lastValidatedToken.value = token
       lastMeFetchedAt.value = Date.now()
       // 拿到会员档位用于导航栏用户名颜色等场景；失败不阻塞登录态

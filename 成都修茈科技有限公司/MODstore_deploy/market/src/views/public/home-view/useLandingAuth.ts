@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/api'
+import { getAccessToken } from '../../../infrastructure/storage/tokenStore'
 
 export function useLandingAuth() {
   const router = useRouter()
@@ -25,7 +26,7 @@ export function useLandingAuth() {
   )
 
   async function refreshLandingAuth() {
-    const raw = localStorage.getItem('modstore_token')
+    const raw = getAccessToken()
     const token = raw && raw !== 'undefined' && raw !== 'null' ? raw : ''
     if (!token) {
       isLoggedIn.value = false

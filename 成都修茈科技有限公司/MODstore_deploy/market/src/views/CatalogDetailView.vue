@@ -148,6 +148,7 @@ import CatalogDetailSpecsQuality from './catalog-detail/CatalogDetailSpecsQualit
 import * as catalogDetailTypes from './catalog-detail/catalogDetailTypes'
 import type { CatalogItemDetail } from './catalog-detail/catalogDetailTypes'
 import { useCatalogActions } from './catalog-detail/useCatalogActions'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { useCatalogDetail } from './catalog-detail/useCatalogDetail'
 
 const authStore = useAuthStore()
@@ -183,7 +184,7 @@ const {
 } = useCatalogActions({ item, catalogParamId, loadReviews, loadEmployeeStatus })
 
 onMounted(async () => {
-  hasToken.value = !!localStorage.getItem('modstore_token')
+  hasToken.value = !!getAccessToken()
   try {
     item.value = (await api.catalogDetail(catalogParamId.value)) as CatalogItemDetail
     syncAuthorFollowing()

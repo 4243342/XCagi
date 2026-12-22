@@ -5,6 +5,7 @@ import { computeOrchProgress } from '../../utils/orchestrationSteps'
 import type { OrchStepLike } from '../../utils/orchestrationSteps'
 import type { useWbLoadDirectEmployeeOptions } from './useWbLoadDirectEmployeeOptions'
 import type { WorkbenchStateRecord } from './types'
+import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
 // 拆分自 WorkbenchHomeView.vue（原行 2499–2503, 2528–2528, 2529–2529 …）；逐字迁移，行为不变。
 export function useWbLoadWorkbenchRepoPicks(ctx: ReturnType<typeof useWbLoadDirectEmployeeOptions>) {
@@ -64,7 +65,7 @@ const showIntentGuide = computed(() => !intentRepoPickShow.value || !intentGuide
 async function loadWorkbenchRepoPicks() {
   catalogEmployeeRows.value = []
   catalogModRows.value = []
-  if (!localStorage.getItem('modstore_token')) return
+  if (!getAccessToken()) return
   try {
     const r = await api.listV1Packages('employee_pack', '', 80, 0)
     const rows = []
@@ -479,7 +480,7 @@ function syncManualSelectionFromPreferences() {
   selectedModel.value = choice.model
 }
 async function loadLlmCatalogForWorkbench() {
-  if (!localStorage.getItem('modstore_token')) return
+  if (!getAccessToken()) return
   llmCatalogLoading.value = true
   llmCatalogError.value = ''
   try {

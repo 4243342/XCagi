@@ -13,6 +13,7 @@ import {
   modIdFromDisplayName,
   registerKey,
 } from './repositoryTypes'
+import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
 export interface RepositoryActionsDeps {
   flash: (msg: string, ok?: boolean) => void
@@ -99,7 +100,7 @@ export function useRepositoryActions(deps: RepositoryActionsDeps) {
    *  user_mods 关联残留导致「老是删不完」。 */
   async function purgeRepoLibraryAndLocalState() {
     if (purgeLibraryBusy.value) return
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录后再使用一键清理（将删除账号下全部 Mod）', false)
       return
     }
@@ -145,7 +146,7 @@ export function useRepositoryActions(deps: RepositoryActionsDeps) {
     const folderSeg = m && typeof m === 'object' ? libraryFolderForDeleteApi(m) : ''
     const displayId = m && typeof m === 'object' ? String(m.id || '').trim() : ''
     if (!folder) return
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录后再删除 Mod', false)
       return
     }
@@ -188,7 +189,7 @@ export function useRepositoryActions(deps: RepositoryActionsDeps) {
   }
 
   async function registerWorkflowToCatalog(modId: string, workflowIndex: number) {
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录工作台后再一键登记到本地仓库', false)
       return
     }

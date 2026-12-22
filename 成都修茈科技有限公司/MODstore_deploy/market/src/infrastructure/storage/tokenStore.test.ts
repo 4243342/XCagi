@@ -1,5 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, clearAuthTokens, getAccessToken, getRefreshToken, setAuthTokens } from './tokenStore'
+import {
+  ACCESS_TOKEN_KEY,
+  DESKTOP_MARKET_ACCESS_TOKEN_KEY,
+  DESKTOP_MARKET_REFRESH_TOKEN_KEY,
+  MARKET_TOKEN_OWNER_KEY,
+  MARKET_USER_JSON_KEY,
+  REFRESH_TOKEN_KEY,
+  clearAuthTokens,
+  getAccessToken,
+  getRefreshToken,
+  marketSessionOwner,
+  persistMarketSessionUser,
+  setAuthTokens,
+} from './tokenStore'
 
 describe('tokenStore', () => {
   it('stores and clears access and refresh tokens', () => {
@@ -63,6 +76,42 @@ describe('tokenStore', () => {
   it('getRefreshToken returns empty string when no token', () => {
     clearAuthTokens()
     expect(getRefreshToken()).toBe('')
+  })
+
+  it('mirrors tokens into the desktop shared keys and clears them together', () => {
+    clearAuthTokens()
+    setAuthTokens({ access_token: 'shared-access', refresh_token: 'shared-refresh' })
+
+    expect(localStorage.getItem(DESKTOP_MARKET_ACCESS_TOKEN_KEY)).toBe('shared-access')
+    expect(localStorage.getItem(DESKTOP_MARKET_REFRESH_TOKEN_KEY)).toBe('shared-refresh')
+
+    clearAuthTokens()
+    expect(localStorage.getItem(DESKTOP_MARKET_ACCESS_TOKEN_KEY)).toBeNull()
+    expect(localStorage.getItem(DESKTOP_MARKET_REFRESH_TOKEN_KEY)).toBeNull()
+  })
+
+  it('reads a desktop-login session when only the shared key exists', () => {
+    clearAuthTokens()
+    localStorage.setItem(DESKTOP_MARKET_ACCESS_TOKEN_KEY, 'desktop-access')
+    localStorage.setItem(DESKTOP_MARKET_REFRESH_TOKEN_KEY, 'desktop-refresh')
+
+    expect(getAccessToken()).toBe('desktop-access')
+    expect(getRefreshToken()).toBe('desktop-refresh')
+    clearAuthTokens()
+  })
+
+  it('persists the shared account snapshot and owner key for desktop handoff', () => {
+    clearAuthTokens()
+    setAuthTokens({ access_token: 'snap-access' })
+    persistMarketSessionUser({ id: 7, username: 'alice', email: 'a@example.com', is_admin: false })
+
+    expect(JSON.parse(localStorage.getItem(MARKET_USER_JSON_KEY) || '{}')).toMatchObject({ id: 7, username: 'alice' })
+    expect(localStorage.getItem(MARKET_TOKEN_OWNER_KEY)).toBe(marketSessionOwner({ id: 7, username: 'alice', is_admin: false }))
+    expect(localStorage.getItem(MARKET_TOKEN_OWNER_KEY)).toBe('["enterprise",null,"7",null,"alice"]')
+
+    clearAuthTokens()
+    expect(localStorage.getItem(MARKET_USER_JSON_KEY)).toBeNull()
+    expect(localStorage.getItem(MARKET_TOKEN_OWNER_KEY)).toBeNull()
   })
 
   it('is safe when localStorage is unavailable', () => {

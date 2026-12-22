@@ -29,6 +29,7 @@ import {
   type WalletCatalogProvider,
   type WalletLlmModelRow,
 } from '../views/wallet/walletTypes'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 /** WalletView 大模型 API 域：目录拉取 / 厂商磁贴 / 模型选择 / BYOK 密钥（自 WalletView.vue 原样迁移） */
 export function useWalletLlm() {
@@ -275,12 +276,12 @@ export function useWalletLlm() {
       llmStatusList.value = res.providers || []
     } catch {
       if (version !== accountVersion) return
-      if (localStorage.getItem('modstore_token')) llmErr.value = '模型服务状态加载失败，请刷新模型列表重试。'
+      if (getAccessToken()) llmErr.value = '模型服务状态加载失败，请刷新模型列表重试。'
     }
   }
 
   async function loadCatalog(isManualRefresh: boolean): Promise<void> {
-    if (!localStorage.getItem('modstore_token')) return
+    if (!getAccessToken()) return
     const version = accountVersion
     llmCatalogLoading.value = true
     llmErr.value = ''
@@ -462,7 +463,7 @@ export function useWalletLlm() {
   }
 
   function onVisibilityRefresh() {
-    if (document.visibilityState === 'visible' && localStorage.getItem('modstore_token')) {
+    if (document.visibilityState === 'visible' && getAccessToken()) {
       refreshCatalog(false)
     }
   }
@@ -487,7 +488,7 @@ export function useWalletLlm() {
   onMounted(() => {
     void refreshCatalog(false)
     _catalogInterval = setInterval(() => {
-      if (localStorage.getItem('modstore_token')) refreshCatalog(false)
+      if (getAccessToken()) refreshCatalog(false)
     }, 8 * 60 * 1000)
     document.addEventListener('visibilitychange', onVisibilityRefresh)
   })

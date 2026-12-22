@@ -11,6 +11,7 @@ import {
   workflowEmployeesFromModRow,
   employeeMatchesManifestEntry,
 } from '../views/workflow/workflowSandboxHelpers'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 /** WorkflowView 沙盒测试域（自 WorkflowView.vue 原样迁移） */
 export function useWorkflowSandbox(deps: {
@@ -184,7 +185,7 @@ export function useWorkflowSandbox(deps: {
       flash('请先选择 AI 员工', false)
       return
     }
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录工作台（右上角登录）后再自动生成工作流', false)
       return
     }

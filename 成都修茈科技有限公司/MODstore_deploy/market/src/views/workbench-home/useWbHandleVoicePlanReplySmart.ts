@@ -9,6 +9,7 @@ import { isMicPermissionError } from '../../composables/inlineVoiceUi'
 import type { useWbDrawWaveform } from './useWbDrawWaveform'
 import type { PendingHandoff, WorkbenchCompletionResult, WorkbenchOrchestrationSession } from './types'
 import { wbLate1 as __wbLate1 } from './wbLate1'
+import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
 // 拆分自 WorkbenchHomeView.vue（原行 6434–6439, 6762–6851, 6853–6878 …）；逐字迁移，行为不变。
 export function useWbHandleVoicePlanReplySmart(ctx: ReturnType<typeof useWbDrawWaveform>) {
@@ -468,7 +469,7 @@ watch(modelMode, (mode) => {
 async function startInlineVoice(target: 'direct' | 'make', opts?: { ptt?: boolean }) {
   if (target === 'direct' && (directVoiceListening.value || directVoiceRecognizing.value)) return
   if (target === 'make' && (makeVoiceListening.value || makeVoiceRecognizing.value)) return
-  if (!localStorage.getItem('modstore_token')) {
+  if (!getAccessToken()) {
     const msg = '请先登录后再使用语音输入。'
     if (target === 'direct') directError.value = msg
     else window.alert(msg)

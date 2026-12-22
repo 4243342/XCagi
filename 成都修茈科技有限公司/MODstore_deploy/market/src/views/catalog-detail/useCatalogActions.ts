@@ -6,6 +6,7 @@ import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import type { CatalogItemDetail } from './catalogDetailTypes'
 import { readAuthorFollowSet, writeAuthorFollowSet } from './catalogDetailTypes'
+import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
 export interface CatalogActionDeps {
   item: Ref<CatalogItemDetail | null>
@@ -44,7 +45,7 @@ export function useCatalogActions(deps: CatalogActionDeps) {
   function toggleAuthorFollow() {
     const aid = item.value?.author?.id ?? item.value?.author_id
     if (!aid) return
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       router.push({ name: 'login', query: { redirect: `/catalog/${catalogParamId.value}` } })
       return
     }
@@ -58,7 +59,7 @@ export function useCatalogActions(deps: CatalogActionDeps) {
 
   async function toggleFavorite() {
     if (!item.value) return
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       await router.push({ name: 'login', query: { redirect: `/catalog/${catalogParamId.value}` } })
       return
     }
@@ -79,7 +80,7 @@ export function useCatalogActions(deps: CatalogActionDeps) {
   }
 
   async function doBuy() {
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       await router.push({
         name: 'login',
         query: { redirect: `/catalog/${catalogParamId.value}` },
@@ -205,7 +206,7 @@ export function useCatalogActions(deps: CatalogActionDeps) {
 
   async function submitComplaint() {
     if (!item.value) return
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       await router.push({ name: 'login', query: { redirect: `/catalog/${catalogParamId.value}` } })
       return
     }

@@ -9,6 +9,7 @@ import { useWorkflowEditor } from './useWorkflowEditor'
 import { useWorkflowSandbox } from './useWorkflowSandbox'
 import { useWorkflowTriggers } from './useWorkflowTriggers'
 import { useWorkflowHomeDraft } from './useWorkflowHomeDraft'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 /**
  * WorkflowView 页面编排器：聚合员工 / 编辑器 / 沙盒 / 触发器 / 首页草稿各域，
@@ -216,7 +217,7 @@ export function useWorkflowPage() {
       return
     }
 
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录后再使用一键清理（将删除全部自动化任务）', false)
       return
     }

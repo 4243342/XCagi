@@ -5,6 +5,7 @@ import { ensureSharedMicCapture } from './asr/sharedMicCapture'
 import { S2sMseAudioPlayer } from './s2sMseAudioPlayer'
 import { markVoiceLatency, reportVoiceLatencyIfComplete } from './voiceLatency'
 import { refreshLevelAndWalletAfterLlm } from '../utils/llmBillingRefresh'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 export type VoiceUnifiedState = 'idle' | 'connecting' | 'ready' | 'listening' | 'streaming' | 'speaking' | 'error'
 
@@ -23,7 +24,7 @@ export interface VoiceUnifiedEndUtteranceOpts {
 }
 
 function buildWsUrl(): string {
-  const token = localStorage.getItem('modstore_token') || ''
+  const token = getAccessToken() || ''
   const proto = typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss' : 'ws'
   const host = typeof location !== 'undefined' ? location.host : 'localhost'
   return `${proto}://${host}/api/workbench/voice/unified/ws?token=${encodeURIComponent(token)}`

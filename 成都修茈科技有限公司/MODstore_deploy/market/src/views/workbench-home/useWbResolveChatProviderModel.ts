@@ -8,6 +8,7 @@ import { buildAgentAwarePrompt, pickBestEmployeeBriefFromVoice, formatFilteredPl
 import { modelSupportsVisionInput } from '../../utils/visionMultimodal'
 import type { useWbRetrieveKnowledgeForDirect } from './useWbRetrieveKnowledgeForDirect'
 import type { PendingHandoff, WorkbenchStateRecord } from './types'
+import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
 // 拆分自 WorkbenchHomeView.vue（原行 3524–3567, 6012–6034, 6901–6950 …）；逐字迁移，行为不变。
 export function useWbResolveChatProviderModel(ctx: ReturnType<typeof useWbRetrieveKnowledgeForDirect>) {
@@ -67,7 +68,7 @@ async function handlePhonePartialStable(text: string, turnId: string) {
   }
 }
 async function loadUsableMediaCatalog() {
-  if (!llmCatalog.value && localStorage.getItem('modstore_token')) {
+  if (!llmCatalog.value && getAccessToken()) {
     await loadLlmCatalogForWorkbench()
   }
   const catalog = llmCatalog.value
@@ -384,7 +385,7 @@ function pickVisionModelFromBlock(block: WorkbenchStateRecord | null | undefined
   return byHint ? String(byHint).trim() : ''
 }
 async function pickUsableVisionProviderModel() {
-  if (!llmCatalog.value && localStorage.getItem('modstore_token')) {
+  if (!llmCatalog.value && getAccessToken()) {
     await loadLlmCatalogForWorkbench()
   }
   let statusPayload
@@ -426,7 +427,7 @@ async function pickUsableVisionProviderModel() {
  */
 async function resolveChatProviderModel(opts: { needVision?: boolean } = {}) {
   const needVision = Boolean(opts.needVision)
-  if (needVision && !llmCatalog.value && localStorage.getItem('modstore_token')) {
+  if (needVision && !llmCatalog.value && getAccessToken()) {
     await loadLlmCatalogForWorkbench()
   }
   if (modelMode.value === 'manual') {
@@ -449,7 +450,7 @@ async function resolveChatProviderModel(opts: { needVision?: boolean } = {}) {
       return { provider: __wbState.resolveChatCache.provider, model: __wbState.resolveChatCache.model }
     }
   }
-  if (localStorage.getItem('modstore_token')) {
+  if (getAccessToken()) {
     try {
       const resolved = await api.llmResolveChatDefault()
       const rp = typeof resolved?.provider === 'string' ? resolved.provider.trim() : ''
@@ -474,7 +475,7 @@ async function resolveChatProviderModel(opts: { needVision?: boolean } = {}) {
     __wbState.resolveChatCache = { at: Date.now(), mode: modeKey, provider: picked.provider, model: picked.model }
     return picked
   }
-  if (!llmCatalog.value && localStorage.getItem('modstore_token')) {
+  if (!llmCatalog.value && getAccessToken()) {
     await loadLlmCatalogForWorkbench()
   }
   const pref = llmCatalog.value?.preferences || {}

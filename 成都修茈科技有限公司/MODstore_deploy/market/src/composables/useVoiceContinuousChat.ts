@@ -15,6 +15,7 @@ import {
 } from './voiceContinuousChatConfig'
 import { createVoiceSpeculation } from './voiceSpeculation'
 import { createVoiceAsrRecovery } from './voiceAsrRecovery'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 export { VOICE_ENDPOINT, VOICE_PHONE_ENDPOINT, voiceEndpointForDevice, refreshVoiceEndpoint } from './voiceContinuousChatConfig'
 export type { VoiceContinuousChatDeps } from './voiceContinuousChatConfig'
@@ -421,7 +422,7 @@ export function useVoiceContinuousChat(deps: VoiceContinuousChatDeps) {
       startSilenceWatchdog()
       return
     }
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       resetCaptureUi()
       return { error: '请先登录后再使用语音识别。' as const }
     }
@@ -493,7 +494,7 @@ export function useVoiceContinuousChat(deps: VoiceContinuousChatDeps) {
   function ensureListening() {
     if (micPausedByUser.value) return
     if (submitLock) return
-    if (!localStorage.getItem('modstore_token')) return
+    if (!getAccessToken()) return
     const asrReady = deps.isAsrReady?.() ?? deps.asr.sessionReady.value
     if (voiceListening.value && asrReady) {
       const pending = voiceTranscript.value.trim() || voiceDraft.value.trim()

@@ -2,7 +2,6 @@ import { ref, computed, nextTick } from 'vue'
 import type { AgentBot } from '../../utils/agentBots'
 import { loadAllBots, loadMyBots, saveMyBots, loadFavorites, saveFavorites, saveActiveBotId } from '../../utils/agentBots'
 import { api } from '../../api'
-import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 import type { Conversation } from '../../utils/conversationStore'
 import { loadConversations, saveActiveId, makeMessage, exportConversationAsMarkdown, shouldReloadConversationFromStorage, mergeConversationsForPick } from '../../utils/conversationStore'
 import { hasEmployeePlanContext, inferUserGoalFromVoiceMessages, looksLikeEmployeeTaskDescription } from '../../composables/voiceUtteranceRouter'
@@ -11,6 +10,7 @@ import { directFileExt, isEmployeeExecuteFileExt, isEmployeeSpreadsheetExt } fro
 import { readEmployeeDisplayName, TABULAR_READ_EMPLOYEE_IDS } from '../../utils/tabularReadEmployees'
 import type { useWbBuildDirectAttachItem } from './useWbBuildDirectAttachItem'
 import type { DirectAttachment, DirectEmployeeOption, WorkbenchLlmCatalog, WorkbenchStateRecord } from './types'
+import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
 // 拆分自 WorkbenchHomeView.vue（原行 3173–3177, 3179–3181, 5549–5554 …）；逐字迁移，行为不变。
 export function useWbLoadDirectEmployeeOptions(ctx: ReturnType<typeof useWbBuildDirectAttachItem>) {
@@ -479,7 +479,7 @@ function _releaseChannelLabel(ch: unknown): string {
 }
 async function loadDirectEmployeeOptions() {
   directEmployeeOptions.value = []
-  if (!localStorage.getItem('modstore_token')) return
+  if (!getAccessToken()) return
   const merged = new Map<string, DirectEmployeeOption>()
   try {
     const sqlRows = await api.listEmployees()

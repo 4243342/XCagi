@@ -6,6 +6,7 @@ import { api } from '@/api'
 import { asLooseRecord, type LooseRecord } from '../../types'
 import type { ModAuthoringData, WorkflowEmployeeViewRow } from './types'
 import type { Flash } from './core'
+import { getAccessToken } from '../../../../infrastructure/storage/tokenStore'
 
 export interface WorkflowLinkDeps {
   modData: Ref<ModAuthoringData | null>
@@ -69,7 +70,7 @@ export function createWorkflowLink(deps: WorkflowLinkDeps) {
   }
 
   async function runWorkflowEmployeeClosure() {
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录后再执行员工闭环', false)
       return
     }
@@ -109,7 +110,7 @@ export function createWorkflowLink(deps: WorkflowLinkDeps) {
   }
 
   async function patchWorkflowEmployeeNodesRetry() {
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录后再重试图布对齐', false)
       return
     }
@@ -143,7 +144,7 @@ export function createWorkflowLink(deps: WorkflowLinkDeps) {
   }
 
   async function registerWorkflowEmployeeCatalog(row: { index: number }) {
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       flash('请先登录工作台后再一键登记', false)
       return
     }

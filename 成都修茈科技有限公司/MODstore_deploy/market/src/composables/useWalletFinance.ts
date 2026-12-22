@@ -15,6 +15,7 @@ import {
   type TransactionRecord,
 } from '../views/wallet/walletTypes'
 import type { PaymentOrder } from '../types/api'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 /** WalletView 资金域：余额 / 套餐 / 充值 / 资金中心 / 交易记录（自 WalletView.vue 原样迁移） */
 export function useWalletFinance() {
@@ -291,7 +292,7 @@ export function useWalletFinance() {
   }
 
   async function startAlipayRecharge() {
-    if (!localStorage.getItem('modstore_token')) {
+    if (!getAccessToken()) {
       await router.push({ name: 'login', query: { redirect: '/wallet' } })
       return
     }

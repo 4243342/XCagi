@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { refreshLevelAndWalletAfterLlm } from '../utils/llmBillingRefresh'
 import { S2sMseAudioPlayer } from './s2sMseAudioPlayer'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 export type VoiceS2SState = 'idle' | 'connecting' | 'ready' | 'streaming' | 'speaking' | 'error'
 
@@ -21,7 +22,7 @@ export interface VoiceS2STurnOptions {
 }
 
 function buildWsUrl(): string {
-  const token = localStorage.getItem('modstore_token') || ''
+  const token = getAccessToken() || ''
   const proto = typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss' : 'ws'
   const host = typeof location !== 'undefined' ? location.host : 'localhost'
   return `${proto}://${host}/api/workbench/voice/s2s/ws?token=${encodeURIComponent(token)}`

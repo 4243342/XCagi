@@ -8,6 +8,7 @@ import {
 } from './llmCatalogModelHelpers'
 import { AUTO_EMPLOYEE_LLM_SENTINEL } from '../domain/llm/defaultEmployeeLlm'
 import type { EmployeeNodeData } from './useWorkbenchManifest'
+import { getAccessToken } from '../infrastructure/storage/tokenStore'
 
 /** RightRail 模型目录域：/api/llm/catalog 拉取、厂商/模型选择行与联动 watch（自 RightRail.vue 原样迁移） */
 export function useRightRailLlmCatalog(deps: {
@@ -102,7 +103,7 @@ export function useRightRailLlmCatalog(deps: {
   }
 
   async function loadWorkbenchLlmCatalog(manualRefresh: boolean) {
-    if (!localStorage.getItem('modstore_token')) return
+    if (!getAccessToken()) return
     llmCatalogLoading.value = true
     try {
       llmCatalog.value = (await api.llmCatalog(manualRefresh)) as Record<string, unknown>
@@ -119,7 +120,7 @@ export function useRightRailLlmCatalog(deps: {
   }
 
   const hasAuthToken = computed(
-    () => typeof localStorage !== 'undefined' && !!localStorage.getItem('modstore_token'),
+    () => typeof localStorage !== 'undefined' && !!getAccessToken(),
   )
 
   watch(
