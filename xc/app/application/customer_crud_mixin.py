@@ -1,4 +1,5 @@
 import logging
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -95,8 +96,7 @@ class CustomerCrudMixin:
                 "total": 0,
             }
         try:
-            session = self._get_session()
-            try:
+            with closing(self._get_session()) as session:
                 from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
 
                 query = _scoped_units(
@@ -123,9 +123,6 @@ class CustomerCrudMixin:
                     "page": page,
                     "per_page": per_page,
                 }
-            finally:
-                session.close()
-
         except RECOVERABLE_ERRORS:
             logger.exception("获取客户列表失败")
             return {"success": False, "message": "获取客户列表失败", "data": [], "total": 0}
@@ -146,7 +143,7 @@ class CustomerCrudMixin:
             return {"success": False, "error_code": "invalid_customer_names", "data": []}
         if type(tenant) is not int or tenant <= 0:
             return {"success": False, "error_code": "tool_scope_unavailable", "data": []}
-        with self._get_session() as db:
+        with closing(self._get_session()) as db:
             rows = db.query(PurchaseUnit).filter(
                 PurchaseUnit.tenant_id == tenant,
                 PurchaseUnit.is_active.is_(True),
@@ -162,8 +159,7 @@ class CustomerCrudMixin:
     def get_by_id(self, customer_id: int) -> dict[str, Any]:
         """根据 ID 获取单个购买单位"""
         try:
-            session = self._get_session()
-            try:
+            with closing(self._get_session()) as session:
                 from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
 
                 unit = (
@@ -179,9 +175,6 @@ class CustomerCrudMixin:
                     "success": True,
                     "data": PurchaseUnitModel.to_dict(unit),
                 }
-            finally:
-                session.close()
-
         except RECOVERABLE_ERRORS:
             logger.exception("获取客户失败")
             return {"success": False, "message": "获取客户失败", "data": None}
