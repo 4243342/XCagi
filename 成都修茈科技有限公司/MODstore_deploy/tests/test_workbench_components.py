@@ -79,11 +79,12 @@ async def test_workbench_uploads_release_all_successful_inputs():
 
 @pytest.mark.asyncio
 async def test_workbench_upload_limit_is_bounded_and_closes_remaining_inputs():
+    from modstore_server.workbench.uploads import MAX_UPLOAD_BYTES, READ_CHUNK_BYTES
     from modstore_server.workbench_api import _read_workbench_uploads
 
     class TrackedUpload(UploadFile):
         def __init__(self):
-            super().__init__(io.BytesIO(b"x" * (30 * 1024 * 1024 + 1)), filename="large.bin")
+            super().__init__(io.BytesIO(b"x" * (MAX_UPLOAD_BYTES + 1)), filename="large.bin")
             self.read_sizes = []
 
         async def read(self, size=-1):
@@ -96,7 +97,7 @@ async def test_workbench_upload_limit_is_bounded_and_closes_remaining_inputs():
         with pytest.raises(HTTPException) as error:
             await _read_workbench_uploads([first, second])
         assert error.value.status_code == 400
-        assert all(0 < size <= 1024 * 1024 for size in first.read_sizes)
+        assert all(0 < size <= READ_CHUNK_BYTES for size in first.read_sizes)
         assert first.file.closed and second.file.closed
     finally:
         await first.close()

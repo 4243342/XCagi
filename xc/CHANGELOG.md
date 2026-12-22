@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复 `test_workbench_components.py` 中硬编码 30MB 上传上限导致 `public-advisor-api` 失败的问题，改为复用 `MAX_UPLOAD_BYTES` / `READ_CHUNK_BYTES`（对齐 `#3282` 的 100MB 上限）。
 - 修复自动知识召回超长输入被静默截断到 4000 字符仍标「已完成检索」的问题：统一复用 `AUTOMATIC_QUERY_CHAR_LIMIT` / `bounded_recall_query`，截断时原目标证据回执记录实际检索前缀、`query_truncated`、`original_query_length` 且错误码标为 `recall_query_truncated`，对话入口标 `chat_knowledge_incomplete=True`，并抑制截断前缀空命中污染知识缺口；显式选库与预算、权限围栏保持不变（#3258）。
 - 修复市场页未登录操作提示测试与 `authPrompt` 登录引导条对齐，避免红框报错与引导条重复；修复 `MODstore_deploy` 两处 `isort` 格式问题；收紧方案估价口径：清单混有未核价 `custom / pending_custom` 项时不再误标「项目预估总价」，并让 `priced_plan` 复用 `parse_delivery_plan`（#3248）。
 - 简化 AI 员工制作页与草稿审核体验：移除冗余且不可点击的 4 步进度条，统一为带数字序号与「可选」标注的 3 标签流程；在需求页增加 4 个常见员工一键模板和「先补充规矩 / 记忆（可选）」次按钮，明确不填记忆也可直接生成；在「基础记忆」页增加 3 步说明、常见规则一键添加与「＋ 手动添加」入口（无需强制先聊 AI）；在草稿审核页清理 `review_reply / clarification_question` 等研发术语，改为大白话指引、中文定价档位，并将 `感知 / 记忆 / 行动` 原始 JSON 配置默认折叠进「高级技术配置」，保留全部高级编辑能力与既有测试契约。
