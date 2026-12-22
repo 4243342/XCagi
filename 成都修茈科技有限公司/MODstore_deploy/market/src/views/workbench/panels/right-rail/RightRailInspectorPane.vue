@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref, watch } from 'vue'
+import { api } from '../../../../api'
 import { LLM_CATEGORY_ORDER } from '../../../../composables/llmCatalogModelHelpers'
 import { MODULE_META } from '../../../../composables/useWorkbenchManifest'
 import { AUTO_EMPLOYEE_LLM_SENTINEL } from '../../../../domain/llm/defaultEmployeeLlm'
@@ -72,6 +74,99 @@ function updateModuleJson(event: Event) {
     if (selectedNodeData.value) setPath(MODULE_META[selectedNodeData.value.moduleKind].paths[0], JSON.parse((event.target as HTMLTextAreaElement).value))
   } catch { /* keep the previous configuration while JSON is incomplete */ }
 }
+
+// ── Generic AI edit for the selected canvas module ──────────────────────────
+const moduleAiInstruction = ref('')
+const moduleAiLoading = ref(false)
+const moduleAiError = ref('')
+const moduleAiPreview = ref('')
+const moduleAiPatches = ref<Record<string, unknown>>({})
+
+function stripJsonFence(raw: string): string {
+  const text = raw.trim()
+  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  return (fenced ? fenced[1] : text).trim()
+}
+
+watch(
+  () => selectedNodeData.value?.moduleKind,
+  () => {
+    moduleAiInstruction.value = ''
+    moduleAiLoading.value = false
+    moduleAiError.value = ''
+    moduleAiPreview.value = ''
+    moduleAiPatches.value = {}
+  },
+)
+
+async function aiModifyModule() {
+  const data = selectedNodeData.value
+  const instruction = moduleAiInstruction.value.trim()
+  if (!data || !instruction || moduleAiLoading.value) return
+  moduleAiLoading.value = true
+  moduleAiError.value = ''
+  moduleAiPreview.value = ''
+  moduleAiPatches.value = {}
+  try {
+    const meta = MODULE_META[data.moduleKind]
+    const snapshot: Record<string, unknown> = {}
+    for (const path of meta.paths) snapshot[path] = props.fields.getPath(path)
+    const cfg = (await api.llmResolveChatDefault()) as { provider?: string; model?: string } | undefined
+    if (!cfg?.provider || !cfg.model) {
+      throw new Error('未配置可用的大模型，请先在「资金与记录 → 大模型 API」中完成配置')
+    }
+    const sys = [
+      '你是 XCAGI 工作台的 AI 员工配置助手。',
+      `当前在编辑员工的「${data.label}」模块。`,
+      '请根据用户的修改要求与当前配置，返回修改后的完整模块配置。',
+      '只返回一个合法 JSON 对象，键必须是当前配置中已有的 manifest 路径（不能新增顶层键），值为修改后的完整配置。',
+      '除非用户明确要求删除，否则保留原有未提及的字段。不要输出 Markdown 代码块或解释文字。',
+    ].join('\n')
+    const userMsg = `模块：${data.label}\n当前配置：\n${JSON.stringify(snapshot, null, 2)}\n\n用户的修改要求：${instruction}`
+    const res = (await api.llmChat(cfg.provider, cfg.model, [
+      { role: 'system', content: sys },
+      { role: 'user', content: userMsg },
+    ], 1600)) as { content?: unknown } | undefined
+    const text = stripJsonFence(String(res?.content || ''))
+    if (!text) throw new Error('AI 没有返回修改结果')
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new Error('AI 返回的不是合法 JSON，请换一种说法重试')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('AI 返回格式不符合要求')
+    }
+    const allowed = new Set(meta.paths)
+    const patches: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (allowed.has(key)) patches[key] = value
+    }
+    if (!Object.keys(patches).length) {
+      if (meta.paths.length === 1) {
+        patches[meta.paths[0]] = parsed
+      } else {
+        throw new Error('AI 返回的字段与当前模块不匹配')
+      }
+    }
+    moduleAiPatches.value = patches
+    moduleAiPreview.value = JSON.stringify(patches, null, 2)
+  } catch (e: unknown) {
+    moduleAiError.value = (e as Error)?.message || String(e)
+  } finally {
+    moduleAiLoading.value = false
+  }
+}
+
+function applyModuleAi() {
+  for (const [path, value] of Object.entries(moduleAiPatches.value)) {
+    props.fields.setPath(path, value)
+  }
+  moduleAiPreview.value = ''
+  moduleAiPatches.value = {}
+  moduleAiInstruction.value = ''
+}
 </script>
 
 <template>
@@ -83,6 +178,37 @@ function updateModuleJson(event: Event) {
       <div>
         <div class="inspector-title">{{ selectedNodeData.label }}</div>
         <div class="inspector-sub">{{ selectedNodeData.meta.required ? '必填模块' : '可选模块' }}</div>
+      </div>
+    </div>
+
+    <!-- AI edit current module -->
+    <div class="field-group module-ai-edit">
+      <label class="field-label">让 AI 修改「{{ selectedNodeData.label }}」</label>
+      <div class="field-row">
+        <input
+          v-model="moduleAiInstruction"
+          class="field-input"
+          :placeholder="`例如：把${selectedNodeData.label}改得更适合客服场景`"
+          style="flex:1; min-width:0"
+          @keyup.enter="aiModifyModule"
+        />
+        <button
+          type="button"
+          class="field-ai-btn"
+          :disabled="moduleAiLoading || !moduleAiInstruction.trim()"
+          @click="aiModifyModule"
+        >
+          {{ moduleAiLoading ? '修改中…' : 'AI 修改' }}
+        </button>
+      </div>
+      <p v-if="moduleAiError" class="field-hint">{{ moduleAiError }}</p>
+      <div v-if="moduleAiPreview" class="refine-result">
+        <p class="refine-result__title">AI 修改建议（确认后应用）</p>
+        <textarea class="field-textarea" rows="6" readonly :value="moduleAiPreview" />
+        <div class="refine-actions">
+          <button type="button" class="btn-apply" @click="applyModuleAi">应用修改</button>
+          <button type="button" class="btn-discard" @click="moduleAiPreview = ''; moduleAiPatches = {}">放弃</button>
+        </div>
       </div>
     </div>
 
@@ -286,3 +412,11 @@ function updateModuleJson(event: Event) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.module-ai-edit {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+}
+</style>

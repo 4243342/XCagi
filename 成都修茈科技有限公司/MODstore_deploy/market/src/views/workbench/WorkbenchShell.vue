@@ -121,6 +121,7 @@
 
 <script setup lang="ts">
 // 拆分后本文件为组装入口（façade）：逻辑在 ./workbench-shell/，样式在 ./workbench-shell/workbench-shell.css。
+import { watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LeftRail from './panels/LeftRail.vue'
 import CanvasStage from './panels/CanvasStage.vue'
@@ -170,6 +171,13 @@ const {
   showPackagePanel,
   openPublishPanel,
 } = useWorkbenchShell({ store, route, router, props })
+
+watch(
+  () => store.selectedNodeId,
+  (id) => {
+    if (id && isMobile.value) mobilePanel.value = 'right'
+  },
+)
 </script>
 
 <style scoped src="./workbench-shell/workbench-shell.css"></style>
