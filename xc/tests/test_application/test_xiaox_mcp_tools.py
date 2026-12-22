@@ -11,6 +11,7 @@ from functools import partialmethod
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
 from app.infrastructure.tenant_scope import tenant_scope
@@ -23,8 +24,6 @@ from tests.test_application.test_xiaox_tools import bridge_setup as bridge_setup
 
 
 def test_assessment_numeric_strings_preserve_evidence_and_strict_contract():
-    from jsonschema import Draft202012Validator
-
     from app.application.agent_runtime.task_complexity import complexity_tool_schema
     from app.domain.task_lifecycle.task_complexity import ComplexityAssessment
     from app.infrastructure.xiaox.mcp_server import _assessment_numbers
@@ -78,8 +77,6 @@ def test_unbound_employee_reference_does_not_dispatch(bridge_setup):
 
 
 def test_employee_mcp_action_uses_canonical_nested_contract():
-    from jsonschema import Draft202012Validator
-
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
     from app.infrastructure.xiaox.tools import mcp_tool_definitions
 
@@ -105,8 +102,6 @@ def test_employee_mcp_action_uses_canonical_nested_contract():
 
 
 def test_projected_workbook_reader_exposes_required_source_to_model():
-    from jsonschema import Draft202012Validator
-
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
     from app.infrastructure.xiaox.tool_schemas import (
         mcp_tool_definitions,
@@ -194,16 +189,8 @@ def _batch_query(client, headers, tool_id, field):
     return {**target, "schema_digest": spec["schema_digest"]}
 
 
-@pytest.mark.parametrize(
-    "request_kind,size",
-    [("original", 100), ("original", 40), ("reordered", 100), ("filtered", 100),
-     ("product_count", 100), ("customer_count", 100)],
-)
-def test_mcp_product_list_preserves_full_evidence(
-    trusted_actor, monkeypatch, tmp_path, request_kind, size, record_testsuite_property
-):
-    from app.db.models import Product
-
+@pytest.fixture
+def receipt_goal(monkeypatch):
     def bind(run, **_):
         run.metadata.update(
             runtime_type="xiaox", runtime_completion_mode="business", runtime_completion_basis="receipts"
@@ -216,10 +203,46 @@ def test_mcp_product_list_preserves_full_evidence(
         XiaoxBindingStore, "create",
         partialmethod(XiaoxBindingStore.create, runtime_config={"completion_basis": "receipts"}),
     )
+
+
+def test_mcp_batch_boundaries_never_dispatch_unresolved_params(trusted_actor, monkeypatch, tmp_path, receipt_goal):
+    names = [f"样本{i}" for i in range(101)]
+    setup = _make_bridge(trusted_actor, monkeypatch, tmp_path, kind="read",
+                         message="只报已匹配总数：" + "、".join(names), customer_names=names[:1])
+    with _mcp_client(setup) as (client, headers):
+        _list_tools(client, headers, 1)
+        args = {"tool_id": "customers", "action": "query"}
+        invalid = [{"original_batch": i} for i in (True, 1.0, "1", None, -1, 0, 3)]
+        invalid.append({"original_batch": 1, "keyword": names[0]})
+        for seq, params in enumerate(invalid, 2):
+            result = _tool_call(client, headers, seq, "execute_read", **args, params=params)["structuredContent"]
+            assert result["status"] == "not_started" and result["error_code"] == "invalid_arguments"
+        assert not setup.store.receipt_snapshot(setup.run.run_id)
+        for batch, hits in ((2, 0), (1, 1)):
+            result = _tool_call(client, headers, batch + 10, "execute_read", **args,
+                                params={"original_batch": batch})["structuredContent"]
+            assert result["verified"] and result["tool_calls"][0]["output"] == {
+                "success": True, "batch_number": batch, "batch_count": 2, "matched_count": hits,
+            }
+    assert setup.store.get(setup.run.run_id).run.metadata["ai_cost_units_total"] == 2
+
+
+@pytest.mark.parametrize(
+    "request_kind,size",
+    [("original", 100), ("original", 40), ("reordered", 100), ("filtered", 100),
+     ("product_count", 100), ("customer_count", 100),
+     ("product_batch_count", 100), ("customer_batch_count", 100),
+     ("product_host_count", 100), ("customer_host_count", 100)],
+)
+def test_mcp_product_list_preserves_full_evidence(
+    trusted_actor, monkeypatch, tmp_path, request_kind, size, receipt_goal, record_testsuite_property
+):
+    from app.db.models import Product
+
     codes = [f"SH-{i:04d}" for i in range(size)]
     codes = codes[1::2] + codes[::2][::-1]
     count = request_kind.endswith("_count")
-    customers = request_kind == "customer_count"
+    customers = request_kind.startswith("customer_")
     tool, field = ("customers", "customer_names") if customers else ("products", "model_numbers")
     heading = "只报已匹配总数：" if count else "按以下型号的给定顺序查询产品档案并指出未找到的型号。"
     message = heading + "、".join(codes)
@@ -239,17 +262,54 @@ def test_mcp_product_list_preserves_full_evidence(
             db.add_all(Product(tenant_id=tenant, model_number=code, name=f"样品-{code}", unit="箱",
                                specification="12 件", price=100 + int(code[-4:])) for code in sorted(found))
     sizes = {}
+    host = request_kind.endswith("_host_count")
+    call_id = "catalog"
+    params = {field: codes}
+    reads = []
     with _mcp_client(setup) as (client, headers):
+        if host or request_kind.endswith("_batch_count"):
+            tools = {t["name"]: t["inputSchema"] for t in _list_tools(client, headers, 4)}
+            assert "original_batch" not in json.dumps(tools["execute_action"])
+            validator = Draft202012Validator(tools["execute_read"])
+            args = {"tool_id": tool, "action": "query"}
+            if not host:
+                args["call_id"] = call_id
+            request = {**args, "params": {"original_batch": 1}}
+            validator.validate(request)
+            assert not validator.is_valid({**request, "params": {**params, "original_batch": 1}})
+            for index in (0, 2):
+                assert not validator.is_valid({**args, "params": {"original_batch": index}})
+            requests = [request]
+            if host:
+                requests.extend(({**request, "tool_id": f"{tool}.query"}, {**args, "params": params}))
+            for seq, args in enumerate(requests, 5):
+                reads.append(_tool_call(
+                    client, headers, seq, "execute_read", **args,
+                    sizes=sizes if seq == 5 else None, private=(*codes, "contact_phone", "price"),
+                )["structuredContent"])
+            if host:
+                call_id = reads[0]["call_id"]
+                assert call_id.startswith("read_")
+            parent = setup.store.get(setup.run.run_id)
+            assert parent.run.metadata["ai_cost_units_total"] == 1
+            original = parent.call_snapshot(call_id)
+            assert original["params"] == params
+            assert original["child_run_id"] == reads[0]["run_id"]
         query = _batch_query(client, headers, tool, field)
         reply = _tool_call(
-            client, headers, 2, "execute_action", **query, call_id="catalog",
-            params={field: codes}, sizes=sizes,
+            client, headers, 2, "execute_action", **query, call_id=call_id, params=params, sizes=sizes,
         )["structuredContent"]
         # Capture the durable output before evidence reads can refresh it.
-        saved = setup.store.get(setup.run.run_id).call_snapshot("catalog")["receipt"]
+        saved = setup.store.get(setup.run.run_id).call_snapshot(call_id)["receipt"]
         evidence = _tool_call(
-            client, headers, 3, "task_evidence", call_id="catalog", sizes=sizes,
+            client, headers, 3, "task_evidence", call_id=call_id, sizes=sizes,
         )["structuredContent"]
+    if reads:
+        assert original["receipt"]["tool_calls"] == saved["tool_calls"]
+        for batch in reads:
+            assert batch["verified"] and batch["success"] and batch["call_id"] == call_id
+            assert batch["run_id"] == reply["run_id"] and batch["task_id"] == reply["task_id"]
+            assert batch["tool_calls"][0]["output"] == {"success": True, "matched_count": len(found)}
     for name, (http_bytes, text_bytes) in sizes.items():
         prefix = f"{request_kind}_{size}_{name}"
         record_testsuite_property(f"{prefix}_http_bytes", http_bytes)
@@ -258,7 +318,7 @@ def test_mcp_product_list_preserves_full_evidence(
     assert entry["child_run_id"] == reply["run_id"] == evidence["run_id"]
     assert entry["params"] == {field: codes}
     parent = setup.store.get(setup.run.run_id)
-    assert list(parent.metadata["calls"]) == ["catalog"]
+    assert list(parent.metadata["calls"]) == [call_id]
     assert parent.run.metadata["ai_cost_units_total"] == 1
     full = entry["receipt"]["tool_calls"][0]["output"]
     assert evidence["tool_calls"][0]["output"] == full == saved["tool_calls"][0]["output"]
@@ -408,8 +468,6 @@ def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
 
 @pytest.mark.parametrize("allowed_actions", [["customers.query"], []])
 def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup, allowed_actions):
-    from jsonschema import Draft202012Validator
-
     setup = bridge_setup
     run, grant = _new_goal(setup, "列出可用能力", kind="write", allowed_actions=allowed_actions)
     with _mcp_client(setup, run.run_id, grant.mcp_token) as (client, headers):

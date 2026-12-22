@@ -244,14 +244,38 @@ def product_reply(order, rows, output="", answers=(), *, initial_count=""):
     return expected if not output or output.strip() == expected else ""
 
 
+def catalog_batches(goal):
+    """Only a standalone literal roster can be referenced by position in the frozen request."""
+    request, scope = goal.get("request") or {}, goal.get("scope") or {}
+    if (scope.get("completion_basis") != "receipts" or scope.get("requested_deliverable")
+            or any(request.get(key) for key in ("input_data", "context_evidence", "attachments"))):
+        return False, {}
+    count, keys = count_roster(goal)
+    if not count:
+        keys = product_order(goal)
+    if (not keys or (count and len(request["text"].strip().splitlines()) > 1)
+            or len({k.casefold() for k in keys}) != len(keys)
+            or any(len(k) > 255 or not k.isprintable() or re.search(r"[,，。:：；;！？!?]", k) for k in keys)):
+        return False, {}
+    fields = {"products": "model_numbers"}
+    if count:
+        fields["customers"] = "customer_names"
+    return bool(count), {
+        tool: [{field: keys[i:i + 100]} for i in range(0, len(keys), 100)] for tool, field in fields.items()
+    }
+
+
 def ordered_read_hint(contract):
-    if (contract.get("scope") or {}).get("completion_basis") == "receipts":
-        if count_roster(contract)[1]:
-            return "按原名单批量核对。完整回执已核验且含 matched_count 时，只回答已匹配总数，无需再读明细。"
-        if contact_order(contract):
-            return f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。"
-        if product_order(contract):
-            return f"按原顺序用 products.query 只传 model_numbers，每批最多 100 个。全部核验通过后只输出 {PRODUCT_COLUMNS}，宿主按原回执填表并标明缺项，已核验的摘要无需再读 task_evidence。"
+    count, batches = catalog_batches(contract)
+    if batches:
+        total = len(batches["products"])
+        hint = (f"按原名单顺序每批最多 100 项，共 {total} 批。若 execute_read 提供 original_batch，"
+                f"只在 params 中传该批号（1 至 {total}），否则按原契约逐批传完整数组。")
+        if count:
+            return hint + "根据上下文选客户或产品，不明确时先澄清。核验齐所有批次后只报各批 matched_count 之和，重试的同一批只计一次。"
+        return hint + f"用 products.query 核对。全部核验通过后只输出 {PRODUCT_COLUMNS}，宿主按原回执填表并标明缺项。"
+    if (contract.get("scope") or {}).get("completion_basis") == "receipts" and contact_order(contract):
+        return f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。"
 
 
 def render_ordered_reply(facts, rows, output):
@@ -333,15 +357,13 @@ def catalog_summary(goal, arguments, call):
     """Project a literal roster only after checking every public hit and miss."""
     if arguments.get("action") != "query" or arguments.get("tool_id") != call.get("tool_id"):
         return None
-    count, order = count_roster(goal)
-    customers = call.get("tool_id") == "customers"
-    if not count:
-        order = [] if customers else product_order(goal)
+    count, batches = catalog_batches(goal)
+    pages = batches.get(call.get("tool_id"), [])
     params, output = arguments.get("params"), call.get("output")
-    field = "customer_names" if customers else "model_numbers"
-    if not order or params != {field: order} or len(set(order)) != len(order):
+    if params not in pages:
         return None
-    if customers:
+    if call.get("tool_id") == "customers":
+        order = params["customer_names"]
         if (call.get("action") != "query"
                 or call.get("status") != "completed" or call.get("params") != params
                 or not isinstance(output, dict) or output.get("success") is not True
@@ -350,6 +372,8 @@ def catalog_summary(goal, arguments, call):
     elif not product_records(params, call):
         return None
     summary = {"success": True, "matched_count": len(output["data"])}
+    if len(pages) > 1:
+        summary.update(batch_number=pages.index(params) + 1, batch_count=len(pages))
     if not count:
         summary.update((k, output[k]) for k in ("missing_positions", "missing_model_numbers"))
         summary["receipt_columns"] = list(PRODUCT_FIELDS)
