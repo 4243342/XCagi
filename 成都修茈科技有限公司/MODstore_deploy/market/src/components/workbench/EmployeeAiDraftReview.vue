@@ -27,8 +27,8 @@
     <!-- 对话审核 -->
     <section v-if="status.phase !== 'idle'" class="emp-draft-chat" aria-label="对话审核">
       <div class="emp-draft-chat__head">
-        <span class="emp-draft-chat__title">对话审核</span>
-        <span class="emp-draft-chat__hint muted small">流水线可推送 review_reply / clarification_question</span>
+        <span class="emp-draft-chat__title">对话调整</span>
+        <span class="emp-draft-chat__hint muted small">直接说哪里不满意，比如“语气更礼貌”或“超过 500 元的退款必须转人工”</span>
       </div>
       <ul v-if="reviewMessages.length" class="emp-draft-chat__thread" aria-live="polite">
         <li
@@ -45,7 +45,7 @@
           v-model="reviewInput"
           class="emp-input emp-draft-chat__input"
           rows="2"
-          placeholder="追问草稿、澄清约束…（Enter 发送）"
+          placeholder="说说想怎么调整…（Enter 发送）"
           :disabled="reviewSending"
           @keydown.enter.exact.prevent="sendReview"
         />
@@ -131,7 +131,7 @@
           :disabled="!canPublish"
           @click="openInAuthoring"
         >
-          打开员工制作进一步调整
+          去高级编辑器微调
         </button>
         <button v-if="!embedded" type="button" class="btn btn-ghost" @click="$emit('close')">关闭</button>
       </div>

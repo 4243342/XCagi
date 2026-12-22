@@ -128,43 +128,11 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
     >去沙箱测试 →</a>
   </div>
 
-  <!-- 3. 感知 -->
-  <div class="emp-card" :class="cardClass('design_v2')">
-    <div class="emp-card-head">
-      <span class="emp-card-icon">👁</span>
-      <span class="emp-card-label">感知（Perception）</span>
-      <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
-    </div>
-    <template v-if="stages.design_v2.data">
-      <div class="emp-card-body">
-        <pre class="emp-json">{{ fmtJson(stages.design_v2.data.perception) }}</pre>
-        <button type="button" class="btn btn-sm emp-card-edit-btn" @click="$emit('edit-json', 'perception')">编辑 JSON</button>
-      </div>
-    </template>
-    <p v-else-if="stages.design_v2.status === 'running'" class="emp-card-loading muted small">设计中…</p>
-    <p v-else-if="stages.design_v2.status === 'error'" class="emp-card-err">{{ stages.design_v2.error }}</p>
-  </div>
-
-  <!-- 4. 记忆 -->
-  <div class="emp-card" :class="cardClass('design_v2')">
-    <div class="emp-card-head">
-      <span class="emp-card-icon">🧠</span>
-      <span class="emp-card-label">记忆（Memory）</span>
-      <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
-    </div>
-    <template v-if="stages.design_v2.data">
-      <div class="emp-card-body">
-        <pre class="emp-json">{{ fmtJson(stages.design_v2.data.memory) }}</pre>
-        <button type="button" class="btn btn-sm emp-card-edit-btn" @click="$emit('edit-json', 'memory')">编辑 JSON</button>
-      </div>
-    </template>
-  </div>
-
-  <!-- 5. 认知 / System Prompt -->
+  <!-- 1. 工作说明（员工怎么说话和办事） -->
   <div class="emp-card" :class="cardClass('design_v2')">
     <div class="emp-card-head">
       <span class="emp-card-icon">💬</span>
-      <span class="emp-card-label">认知 · System Prompt</span>
+      <span class="emp-card-label">工作说明（怎么说话和办事）</span>
       <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
       <button
         v-if="stages.design_v2.data"
@@ -181,17 +149,17 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
         <textarea
           v-model="draft.systemPrompt"
           class="emp-input emp-textarea emp-textarea--lg"
-          rows="8"
-          placeholder="System Prompt…"
+          rows="7"
+          placeholder="描述这个员工的职责、语气和不能做的事情…"
         />
         <div v-if="refineError" class="emp-card-err">{{ refineError }}</div>
         <div v-if="refineDiff" class="emp-refine-diff muted small">改动说明：{{ refineDiff }}</div>
       </div>
     </template>
-    <p v-else-if="stages.design_v2.status === 'running'" class="emp-card-loading muted small">设计中…</p>
+    <p v-else-if="stages.design_v2.status === 'running'" class="emp-card-loading muted small">生成中…</p>
   </div>
 
-  <!-- 6. 技能 -->
+  <!-- 2. 推荐能力 -->
   <div class="emp-card" :class="cardClass('suggest_skills')">
     <div class="emp-card-head">
       <span class="emp-card-icon">🛠</span>
@@ -207,42 +175,21 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
           :title="sk.brief"
         >
           {{ sk.name }}
-          <span class="emp-skill-chip__unverified" title="AI 建议，不影响运行时">草稿</span>
+          <span class="emp-skill-chip__unverified" title="AI 建议的能力，发布后可按需启用">待配置</span>
         </span>
-        <a class="btn btn-sm emp-skill-make-btn" href="/market/workbench?gear=vibe" target="_blank">制作技能 →</a>
+        <a class="btn btn-sm emp-skill-make-btn" href="/market/workbench?gear=vibe" target="_blank">去配置能力 →</a>
       </div>
     </template>
     <p v-else-if="stages.suggest_skills.status === 'running'" class="emp-card-loading muted small">推荐中…</p>
     <p v-else-if="stages.suggest_skills.status === 'error'" class="muted small">{{ stages.suggest_skills.error }}</p>
-    <p v-else-if="stages.suggest_skills.status === 'done'" class="muted small">暂无技能建议</p>
+    <p v-else-if="stages.suggest_skills.status === 'done'" class="muted small">暂无需额外配置的技能</p>
   </div>
 
-  <!-- 7. 行动 -->
-  <div class="emp-card" :class="cardClass('design_v2')">
-    <div class="emp-card-head">
-      <span class="emp-card-icon">⚡</span>
-      <span class="emp-card-label">行动（Actions）</span>
-      <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
-    </div>
-    <template v-if="stages.design_v2.data">
-      <div class="emp-card-body">
-        <div class="emp-handlers">
-          <span
-            v-for="h in (stages.design_v2.data.actions as Record<string,unknown>)?.handlers as string[] ?? []"
-            :key="h"
-            class="emp-handler-chip"
-          >{{ h }}</span>
-        </div>
-        <button type="button" class="btn btn-sm emp-card-edit-btn" @click="$emit('edit-json', 'actions')">编辑 JSON</button>
-      </div>
-    </template>
-  </div>
-
-  <!-- 8. 定价 -->
+  <!-- 3. 定价建议 -->
   <div class="emp-card" :class="cardClass('suggest_pricing')">
     <div class="emp-card-head">
       <span class="emp-card-icon">💴</span>
-      <span class="emp-card-label">{{ STAGE_LABELS.suggest_pricing }}</span>
+      <span class="emp-card-label">{{ STAGE_LABELS.suggest_pricing }}（对外售卖时使用，自用可忽略）</span>
       <span class="emp-card-badge" :class="badgeClass('suggest_pricing')">{{ badgeText('suggest_pricing') }}</span>
     </div>
     <template v-if="stages.suggest_pricing.data">
@@ -250,17 +197,17 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
         <div class="emp-field-row emp-field-row--inline">
           <div>
             <label>档位</label>
-            <select v-model="draft.pricingTier" class="emp-input" style="width:120px">
+            <select v-model="draft.pricingTier" class="emp-input" style="width:110px">
               <option value="free">免费</option>
-              <option value="basic">Basic</option>
-              <option value="standard">Standard</option>
-              <option value="pro">Pro</option>
-              <option value="enterprise">Enterprise</option>
+              <option value="basic">基础版</option>
+              <option value="standard">标准版</option>
+              <option value="pro">专业版</option>
+              <option value="enterprise">企业版</option>
             </select>
           </div>
           <div>
-            <label>月费（元）</label>
-            <input v-model.number="draft.pricingCny" type="number" min="0" class="emp-input" style="width:80px" />
+            <label>价格（元）</label>
+            <input v-model.number="draft.pricingCny" type="number" min="0" class="emp-input" style="width:88px" />
           </div>
           <div>
             <label>计费周期</label>
@@ -272,13 +219,69 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
           </div>
         </div>
         <p v-if="stages.suggest_pricing.data.reasoning" class="muted small emp-pricing-reason">
-          AI 建议理由：{{ stages.suggest_pricing.data.reasoning }}
+          参考理由：{{ stages.suggest_pricing.data.reasoning }}
         </p>
       </div>
     </template>
-    <p v-else-if="stages.suggest_pricing.status === 'running'" class="emp-card-loading muted small">定价建议中…</p>
+    <p v-else-if="stages.suggest_pricing.status === 'running'" class="emp-card-loading muted small">计算中…</p>
     <p v-else-if="stages.suggest_pricing.status === 'error'" class="muted small">{{ stages.suggest_pricing.error }}</p>
   </div>
+
+  <!-- 高级技术配置（默认折叠，保留全部 JSON 编辑能力） -->
+  <details class="emp-advanced-details">
+    <summary class="emp-advanced-summary">高级技术配置（感知 / 记忆 / 行动 JSON，一般无需修改）</summary>
+    <div class="emp-advanced-grid">
+      <div class="emp-card" :class="cardClass('design_v2')">
+        <div class="emp-card-head">
+          <span class="emp-card-icon">👁</span>
+          <span class="emp-card-label">感知（Perception）</span>
+          <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
+        </div>
+        <template v-if="stages.design_v2.data">
+          <div class="emp-card-body">
+            <pre class="emp-json">{{ fmtJson(stages.design_v2.data.perception) }}</pre>
+            <button type="button" class="btn btn-sm emp-card-edit-btn" @click="$emit('edit-json', 'perception')">编辑 JSON</button>
+          </div>
+        </template>
+        <p v-else-if="stages.design_v2.status === 'running'" class="emp-card-loading muted small">设计中…</p>
+        <p v-else-if="stages.design_v2.status === 'error'" class="emp-card-err">{{ stages.design_v2.error }}</p>
+      </div>
+
+      <div class="emp-card" :class="cardClass('design_v2')">
+        <div class="emp-card-head">
+          <span class="emp-card-icon">🧠</span>
+          <span class="emp-card-label">记忆（Memory）</span>
+          <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
+        </div>
+        <template v-if="stages.design_v2.data">
+          <div class="emp-card-body">
+            <pre class="emp-json">{{ fmtJson(stages.design_v2.data.memory) }}</pre>
+            <button type="button" class="btn btn-sm emp-card-edit-btn" @click="$emit('edit-json', 'memory')">编辑 JSON</button>
+          </div>
+        </template>
+      </div>
+
+      <div class="emp-card" :class="cardClass('design_v2')">
+        <div class="emp-card-head">
+          <span class="emp-card-icon">⚡</span>
+          <span class="emp-card-label">行动（Actions）</span>
+          <span class="emp-card-badge" :class="badgeClass('design_v2')">{{ badgeText('design_v2') }}</span>
+        </div>
+        <template v-if="stages.design_v2.data">
+          <div class="emp-card-body">
+            <div class="emp-handlers">
+              <span
+                v-for="h in (stages.design_v2.data.actions as Record<string,unknown>)?.handlers as string[] ?? []"
+                :key="h"
+                class="emp-handler-chip"
+              >{{ h }}</span>
+            </div>
+            <button type="button" class="btn btn-sm emp-card-edit-btn" @click="$emit('edit-json', 'actions')">编辑 JSON</button>
+          </div>
+        </template>
+      </div>
+    </div>
+  </details>
 </template>
 
 <style scoped src="./employeeAiDraftReview.css"></style>
