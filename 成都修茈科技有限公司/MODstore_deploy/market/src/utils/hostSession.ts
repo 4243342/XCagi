@@ -23,3 +23,20 @@ export async function establishHostSession(username: string, password: string): 
     /* 宿主会话同步失败不影响市场端已成功的登录，后续以接口鉴权结果为准 */
   }
 }
+
+/** 邮箱验证码登录同步宿主会话：宿主提供对应接口时自动建立 Cookie，未提供（404）时静默跳过。 */
+export async function establishHostSessionWithCode(email: string, code: string): Promise<void> {
+  const base = hostApiBase()
+  if (!base || typeof fetch === 'undefined' || !email || !code) return
+  try {
+    const res = await fetch(`${base}/api/auth/login-with-code`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code }),
+    })
+    if (!res.ok) return
+  } catch {
+    /* 宿主会话同步失败不影响市场端已成功的登录 */
+  }
+}

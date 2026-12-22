@@ -6,7 +6,7 @@ import { getAccessToken, persistMarketSessionUser } from '../infrastructure/stor
 import { buildLevelProfileDict, normalizeMeResponse } from '../domain/accountLevel'
 import type { CurrentUser } from '../domain/auth/types'
 import { asUnknownRecord } from '../utils/typeNarrowing'
-import { establishHostSession } from '../utils/hostSession'
+import { establishHostSession, establishHostSessionWithCode } from '../utils/hostSession'
 
 function displayName(user: CurrentUser | null | undefined): string {
   const username = typeof user?.username === 'string' ? user.username.trim() : ''
@@ -189,6 +189,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function loginWithCode(email: string, code: string): Promise<unknown> {
     const res = await api.loginWithCode(email, code)
     await refreshSession(true)
+    void establishHostSessionWithCode(email, code)
     return res
   }
 
