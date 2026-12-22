@@ -139,13 +139,10 @@ describe('useWorkbenchSidebarStore', () => {
     expect(mocks.saveActiveId).not.toHaveBeenCalled()
   })
 
-  it('setActiveMode updates the active mode', () => {
+  it('activeMode stays locked to the single smart chat mode', () => {
     const store = useWorkbenchSidebarStore()
     expect(store.activeMode).toBe('direct')
-    store.setActiveMode('make')
-    expect(store.activeMode).toBe('make')
-    store.setActiveMode('voice')
-    expect(store.activeMode).toBe('voice')
+    expect('setActiveMode' in store).toBe(false)
   })
 
   it('closeMobile sets mobileOpen to false', () => {

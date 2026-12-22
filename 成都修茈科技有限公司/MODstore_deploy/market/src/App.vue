@@ -24,7 +24,6 @@
         @conv-touchend="onConvTouchEnd"
         @conv-mousedown="onConvMouseDown"
         @remove-conversation="void confirmRemoveConversation($event)"
-        @mode-click="handleModeClick"
         @settings="handleSidebarSettings"
         @logout="() => void doLogout()"
       />
@@ -196,7 +195,7 @@ const {
 
 const {
   handleSidebarSettings, handleNewChat, handlePickConversation,
-  emitWorkbenchModeSwitch, handleModeClick, confirmRemoveConversation, doLogout,
+  confirmRemoveConversation, doLogout,
 } = useShellActions({
   router, wbSidebar, isWorkbenchHome, convSwipeOffset, convJustSwiped,
 })

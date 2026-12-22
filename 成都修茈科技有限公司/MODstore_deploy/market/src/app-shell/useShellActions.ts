@@ -3,7 +3,6 @@ import { nextTick } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { disconnectRealtime } from '../realtimeClient'
-import { requestMicInUserGesture } from '../composables/asr/micPreflight'
 import { confirmDanger } from '../composables/useDangerConfirm'
 import { useAuthStore } from '../stores/auth'
 import { useNotificationStore } from '../stores/notifications'
@@ -64,33 +63,6 @@ export function useShellActions(deps: ShellActionDeps) {
     }
   }
 
-  function emitWorkbenchModeSwitch(mode: 'direct' | 'make' | 'voice') {
-    try {
-      window.dispatchEvent(new CustomEvent('wb-mode-switch', { detail: mode }))
-    } catch {
-      try {
-        const ev = document.createEvent('CustomEvent')
-        ev.initCustomEvent('wb-mode-switch', true, true, mode)
-        window.dispatchEvent(ev)
-      } catch {
-        /* activeMode 已经同步；事件只用于工作台内的过渡和附加动作 */
-      }
-    }
-  }
-
-  function handleModeClick(mode: 'direct' | 'make' | 'voice') {
-    wbSidebar.closeMobile()
-    if (mode === 'voice') {
-      requestMicInUserGesture()
-    }
-    wbSidebar.setActiveMode(mode)
-    if (!isWorkbenchHome.value) {
-      router.push({ name: 'workbench-home' })
-    } else {
-      emitWorkbenchModeSwitch(mode)
-    }
-  }
-
   async function confirmRemoveConversation(id: string) {
     const conv = wbSidebar.conversations.find((c) => c.id === id)
     const title = conv?.title?.trim() || '新对话'
@@ -122,8 +94,6 @@ export function useShellActions(deps: ShellActionDeps) {
     handleSidebarSettings,
     handleNewChat,
     handlePickConversation,
-    emitWorkbenchModeSwitch,
-    handleModeClick,
     confirmRemoveConversation,
     doLogout,
   }

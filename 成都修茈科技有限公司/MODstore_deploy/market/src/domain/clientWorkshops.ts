@@ -35,33 +35,15 @@ export function parseClientWorkshopNodeId(nodeId: string): string | null {
 
 const CLIENT_WORKSHOPS_SEED: ClientWorkshop[] = [
   {
-    id: 'wb-gear-direct',
-    label: '聊',
-    description: '通用对话档位：直接提问、附件与模型选择。',
-    kind: 'gear',
+    id: 'wb-chat',
+    label: '智能对话',
+    description: '工作台统一对话入口（原聊 / 做 / 说三档已收敛为智能对话）。',
+    kind: 'page',
     enabled: true,
-    route: { name: 'workbench-home', query: { wbGear: 'direct' } },
+    route: { name: 'workbench-home' },
     linkedEmployeeIds: [...OFFICE_EMPLOYEE_PKG_IDS],
-    tags: ['核心', '档位'],
-  },
-  {
-    id: 'wb-gear-make',
-    label: '做',
-    description: '制作与编排档位：Mod/员工/Skill 与二档 composer。',
-    kind: 'gear',
-    enabled: true,
-    route: { name: 'workbench-home', query: { wbGear: 'make' } },
     linkedAreaId: 'craft-workshop',
-    tags: ['核心', '档位'],
-  },
-  {
-    id: 'wb-gear-voice',
-    label: '说',
-    description: '语音对话档位：聆听、识别与 TTS。',
-    kind: 'gear',
-    enabled: true,
-    route: { name: 'workbench-home', query: { wbGear: 'voice' } },
-    tags: ['核心', '档位'],
+    tags: ['核心', '功能页'],
   },
   {
     id: 'wb-unified',
@@ -124,12 +106,3 @@ export function linkedRosterEmployeeIds(workshop: ClientWorkshop): string[] {
   return block ? [...block.ids] : []
 }
 
-export type WbGear = 'direct' | 'make' | 'voice'
-
-export function parseWbGearQuery(raw: unknown): WbGear | null {
-  const v = String(raw ?? '')
-    .trim()
-    .toLowerCase()
-  if (v === 'direct' || v === 'make' || v === 'voice') return v
-  return null
-}

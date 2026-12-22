@@ -38,26 +38,16 @@ function resumeVoiceListeningInSayMode() {
 }
 /** 留在当前档位，进入一档正常聊天（不跳侧栏「聊」、不触发制作/Skill 任务） */
 function enablePlatformChatMode() {
-  const stayMode = wbSidebar.activeMode
   voiceCasualChatMode.value = true
   persistPlatformChatMode(true)
   composerIntent.value = CANVAS_SKILL_INTENT
   clearMakePanelsForCasualChat()
   resumeVoiceListeningInSayMode()
-  if (wbSidebar.activeMode !== stayMode) {
-    wbSidebar.setActiveMode(stayMode)
-    activeGear.value = stayMode
-  }
 }
 function disablePlatformChatMode() {
-  const stayMode = wbSidebar.activeMode
   voiceCasualChatMode.value = false
   persistPlatformChatMode(false)
   resumeVoiceListeningInSayMode()
-  if (wbSidebar.activeMode !== stayMode) {
-    wbSidebar.setActiveMode(stayMode)
-    activeGear.value = stayMode
-  }
 }
 /** 平台模式：隐藏做 Mod/做员工等，留在当前档位（说/做），不跳到侧栏「聊」 */
 function togglePlatformChatMode() {
@@ -66,16 +56,11 @@ function togglePlatformChatMode() {
 }
 /** 再点已选中的「做 Mod / 做员工 / Skill 组」→ 退出制作态，留在「说/做」常态化聊天 */
 function exitMakeToolbarToCasualChat() {
-  const stayMode = wbSidebar.activeMode
   voiceCasualChatMode.value = true
   persistPlatformChatMode(false)
   composerIntent.value = CANVAS_SKILL_INTENT
   clearMakePanelsForCasualChat()
   resumeVoiceListeningInSayMode()
-  if (wbSidebar.activeMode !== stayMode) {
-    wbSidebar.setActiveMode(stayMode)
-    activeGear.value = stayMode
-  }
 }
 function switchMakeIntent(intent: string) {
   if (isMakeToolbarIntentActive(intent)) {

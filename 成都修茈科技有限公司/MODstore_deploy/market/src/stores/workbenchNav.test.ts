@@ -13,22 +13,23 @@ describe('useWorkbenchNavStore', () => {
     setActivePinia(createPinia())
   })
 
-  it('initializes with default state', () => {
+  it('initializes with a single smart chat scene', () => {
     const store = useWorkbenchNavStore()
-    expect(store.activeGear).toBe('make')
-    expect(store.gearScenes).toHaveLength(3)
-    expect(store.gearScenes.map((g) => g.key)).toEqual(['direct', 'make', 'voice'])
+    expect(store.activeGear).toBe('direct')
+    expect(store.gearScenes).toHaveLength(1)
+    expect(store.gearScenes.map((g) => g.key)).toEqual(['direct'])
+    expect(store.gearScenes[0].label).toBe('智能对话')
     expect(store.sidebarCollapsed).toBe(false)
     expect(store.sidebarMobileOpen).toBe(false)
     expect(store.gearNavHardLocked).toBe(false)
   })
 
-  it('setGear updates activeGear to a valid key', () => {
+  it('setGear ignores retired chat / make / voice keys', () => {
     const store = useWorkbenchNavStore()
+    store.setGear('voice')
+    expect(store.activeGear).toBe('direct')
     store.setGear('direct')
     expect(store.activeGear).toBe('direct')
-    store.setGear('voice')
-    expect(store.activeGear).toBe('voice')
   })
 
   it('setGear is a no-op when gearNavHardLocked is true', () => {
@@ -36,7 +37,7 @@ describe('useWorkbenchNavStore', () => {
     store.lockGearNav()
     expect(store.gearNavHardLocked).toBe(true)
     store.setGear('direct')
-    expect(store.activeGear).toBe('make')
+    expect(store.activeGear).toBe('direct')
   })
 
   it('lockGearNav and unlockGearNav toggle the hard lock', () => {
@@ -45,8 +46,6 @@ describe('useWorkbenchNavStore', () => {
     expect(store.gearNavHardLocked).toBe(true)
     store.unlockGearNav()
     expect(store.gearNavHardLocked).toBe(false)
-    store.setGear('direct')
-    expect(store.activeGear).toBe('direct')
   })
 
   it('toggleSidebar flips sidebarCollapsed', () => {
@@ -75,21 +74,15 @@ describe('useWorkbenchNavStore', () => {
     expect(store.sidebarMobileOpen).toBe(false)
   })
 
-  it('gearIndex returns the index of the active gear', () => {
+  it('gearIndex stays on the single scene', () => {
     const store = useWorkbenchNavStore()
-    expect(store.gearIndex).toBe(1)
-    store.setGear('direct')
     expect(store.gearIndex).toBe(0)
-    store.setGear('voice')
-    expect(store.gearIndex).toBe(2)
   })
 
-  it('activeGearScene returns the active scene object', () => {
+  it('activeGearScene returns the smart chat scene', () => {
     const store = useWorkbenchNavStore()
-    expect(store.activeGearScene.key).toBe('make')
-    expect(store.activeGearScene.label).toBe('做')
-    store.setGear('direct')
     expect(store.activeGearScene.key).toBe('direct')
+    expect(store.activeGearScene.label).toBe('智能对话')
     expect(store.activeGearScene.num).toBe('1')
   })
 

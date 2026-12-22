@@ -23,7 +23,6 @@ defineEmits<{
   (e: 'conv-touchend', id: string): void
   (e: 'conv-mousedown', ev: MouseEvent, id: string): void
   (e: 'remove-conversation', id: string): void
-  (e: 'mode-click', mode: 'direct' | 'make' | 'voice'): void
   (e: 'settings'): void
   (e: 'logout'): void
 }>()

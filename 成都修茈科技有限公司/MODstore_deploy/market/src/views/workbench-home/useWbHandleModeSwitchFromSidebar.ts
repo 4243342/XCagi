@@ -261,28 +261,21 @@ function applySidebarModeSideEffects(mode: 'direct' | 'make' | 'voice') {
     }
   }
 }
-function handleModeSwitchFromSidebar(e: Event) {
-  const mode = (e as CustomEvent).detail as 'direct' | 'make' | 'voice'
-  if (!mode) return
-  if (mode !== 'voice' && mode !== 'make') {
-    if (planSession.value) planSession.value = null
-    if (pendingHandoff.value) pendingHandoff.value = null
-  }
-  if (mode === 'direct') {
-    composerIntent.value = CANVAS_SKILL_INTENT
-  }
-  applySidebarModeSideEffects(mode)
+function handleModeSwitchFromSidebar() {
+  // 工作台已收敛为单一智能对话模式，忽略历史档位切换事件，仅复位对话态并播放入场过渡
+  if (planSession.value) planSession.value = null
+  if (pendingHandoff.value) pendingHandoff.value = null
+  composerIntent.value = CANVAS_SKILL_INTENT
+  applySidebarModeSideEffects('direct')
   composerPanelEnter.value = true
   contentEnter.value = true
   directBoxEnter.value = true
   titleEnterDone.value = true
-  wbSidebar.setActiveMode(mode)
-  activeGear.value = mode
+  activeGear.value = 'direct'
   setTimeout(() => {
     composerPanelEnter.value = false
     titleEnterDone.value = false
     contentEnter.value = false
-    // 「做」+ 平台闲聊也复用 .wb-direct-box，须结束 enter 态，否则 opacity:0 看不见输入框
     directBoxEnter.value = false
   }, 30)
 }

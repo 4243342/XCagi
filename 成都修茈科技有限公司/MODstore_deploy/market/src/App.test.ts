@@ -293,11 +293,6 @@ describe('App shell', () => {
     await router.push('/deliveries')
     await flushPromises()
 
-    vm.handleModeClick('voice')
-    await flushPromises()
-    expect(wbSidebar.activeMode).toBe('voice')
-    expect(router.currentRoute.value.name).toBe('workbench-home')
-
     const dispatchSpy = vi.spyOn(window, 'dispatchEvent')
     vm.handleNewChat()
     vm.handleSidebarSettings()
@@ -487,22 +482,7 @@ describe('App shell', () => {
     vm.handleNewChat()
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('workbench-home')
-    await router.push('/plans')
-    vm.handleModeClick('make')
-    await flushPromises()
-    expect(router.currentRoute.value.name).toBe('workbench-home')
     dispatchSpy.mockRestore()
-
-    const failingDispatch = vi.spyOn(window, 'dispatchEvent').mockImplementation(() => {
-      throw new Error('dispatch failed')
-    })
-    const legacyEvent = { initCustomEvent: vi.fn() }
-    const createEventSpy = vi.spyOn(document, 'createEvent').mockReturnValue(legacyEvent as UnsafeTestValue)
-    vm.emitWorkbenchModeSwitch('direct')
-    expect(createEventSpy).toHaveBeenCalledWith('CustomEvent')
-    expect(legacyEvent.initCustomEvent).toHaveBeenCalled()
-    failingDispatch.mockRestore()
-    createEventSpy.mockRestore()
 
     const connectCallback = vi.mocked(connectRealtime).mock.calls.find(([cb]) => typeof cb === 'function')?.[0] as (() => void) | undefined
     connectCallback?.()

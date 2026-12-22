@@ -405,7 +405,6 @@ function voiceBtnLongPressStart() {
     __wbState.voiceBtnLongPressFired = true
     requestMicInUserGesture()
     void unlockVoiceAudioPlayback()
-    wbSidebar.activeMode = 'voice'
   }, 600)
 }
 function voiceBtnLongPressCancel() {

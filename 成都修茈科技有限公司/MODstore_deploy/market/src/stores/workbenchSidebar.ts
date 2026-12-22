@@ -6,7 +6,8 @@ import { loadConversations, saveConversations, loadActiveId, saveActiveId } from
 export const useWorkbenchSidebarStore = defineStore('workbenchSidebar', () => {
   const conversations = ref<Conversation[]>([])
   const activeConversationId = ref('')
-  const activeMode = ref<'direct' | 'make' | 'voice'>('direct')
+  /** 工作台已收敛为单一「智能对话」模式；保留只读字段兼容历史读取，不再提供档位切换 */
+  const activeMode = computed<'direct' | 'make' | 'voice'>(() => 'direct')
   const sidebarCollapsed = ref(false)
   const mobileOpen = ref(false)
 
@@ -44,10 +45,6 @@ export const useWorkbenchSidebarStore = defineStore('workbenchSidebar', () => {
       saveActiveId(activeConversationId.value)
     }
     persistConversations()
-  }
-
-  function setActiveMode(mode: 'direct' | 'make' | 'voice') {
-    activeMode.value = mode
   }
 
   function isMobileViewport(): boolean {
@@ -107,7 +104,6 @@ export const useWorkbenchSidebarStore = defineStore('workbenchSidebar', () => {
     persistConversations,
     pickConversation,
     removeConversation,
-    setActiveMode,
     toggleSidebar,
     toggleMobileDrawer,
     toggleMobileOpen,

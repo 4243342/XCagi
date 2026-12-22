@@ -10,11 +10,10 @@ export interface GearScene {
 
 export const useWorkbenchNavStore = defineStore('workbenchNav', () => {
   const { isMobile } = useBreakpoint()
-  const activeGear = ref<string>('make')
+  // 工作台已收敛为单一「智能对话」场景，不再区分聊 / 做 / 说三档
+  const activeGear = ref<string>('direct')
   const gearScenes = ref<GearScene[]>([
-    { key: 'direct', num: '1', label: '聊' },
-    { key: 'make', num: '2', label: '做' },
-    { key: 'voice', num: '3', label: '说' },
+    { key: 'direct', num: '1', label: '智能对话' },
   ])
   const sidebarCollapsed = ref(false)
   const sidebarMobileOpen = ref(false)
@@ -25,6 +24,7 @@ export const useWorkbenchNavStore = defineStore('workbenchNav', () => {
 
   function setGear(key: string) {
     if (gearNavHardLocked.value) return
+    if (!gearScenes.value.some((g) => g.key === key)) return
     activeGear.value = key
   }
 

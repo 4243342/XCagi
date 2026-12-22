@@ -188,7 +188,7 @@ function isCanvasSkillIntent(k: string | undefined | null): boolean {
 }
 const composerIntent = ref(CANVAS_SKILL_INTENT)
 const modFrontendEnabled = ref(true)
-const activeGear = ref('make')
+const activeGear = ref('direct')
 /** 侧栏「聊」：纯文字对话 */
 const showDirectChatSurface = computed(() => wbSidebar.activeMode === 'direct')
 /** 「做」+ 平台模式：内嵌对话区（不复用「聊」空态卡片，标题/引导不同） */

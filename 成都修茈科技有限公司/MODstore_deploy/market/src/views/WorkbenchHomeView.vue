@@ -89,9 +89,6 @@ import WbChatSidePanel from './workbench-home/WbChatSidePanel.vue'
 
 const wb = assembleWorkbenchHome()
 
-// 工作台首页已收敛为「智能对话」单页，不再提供聊 / 做 / 说三档
-wb.wbSidebar.setActiveMode('direct')
-
 const sidePanelOpen = ref(typeof window === 'undefined' ? false : window.innerWidth > 1024)
 
 const {

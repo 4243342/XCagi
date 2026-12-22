@@ -5,40 +5,33 @@ import {
   getClientWorkshop,
   listClientWorkshops,
   parseClientWorkshopNodeId,
-  parseWbGearQuery,
   resolveClientWorkshopRoute,
   workshopsForArea,
 } from './clientWorkshops'
 
 describe('clientWorkshops', () => {
-  it('seeds six enabled workshops without the retired materials entry', () => {
-    expect(CLIENT_WORKSHOPS.length).toBe(6)
-    expect(listClientWorkshops().length).toBe(6)
+  it('seeds four enabled workshops without the retired materials entry', () => {
+    expect(CLIENT_WORKSHOPS.length).toBe(4)
+    expect(listClientWorkshops().length).toBe(4)
     expect(getClientWorkshop('wb-materials')).toBeUndefined()
   })
 
-  it('gear workshops use wbGear query on workbench-home', () => {
+  it('retires the chat / make / voice gear entries into one smart chat entry', () => {
     for (const gear of ['direct', 'make', 'voice'] as const) {
-      const w = getClientWorkshop(`wb-gear-${gear}`)
-      expect(w?.kind).toBe('gear')
-      const loc = resolveClientWorkshopRoute(w!)
-      expect(loc).toMatchObject({
-        name: 'workbench-home',
-        query: { wbGear: gear },
-      })
+      expect(getClientWorkshop(`wb-gear-${gear}`)).toBeUndefined()
     }
+    const chat = getClientWorkshop('wb-chat')
+    expect(chat?.label).toBe('智能对话')
+    expect(chat?.kind).toBe('page')
+    expect(resolveClientWorkshopRoute(chat!)).toMatchObject({
+      name: 'workbench-home',
+      query: undefined,
+    })
   })
 
-  it('workshopsForArea links make gear to craft-workshop', () => {
+  it('workshopsForArea links smart chat to craft-workshop', () => {
     const linked = workshopsForArea('craft-workshop')
-    expect(linked.some((w) => w.id === 'wb-gear-make')).toBe(true)
-  })
-
-  it('parseWbGearQuery accepts only direct|make|voice', () => {
-    expect(parseWbGearQuery('direct')).toBe('direct')
-    expect(parseWbGearQuery('MAKE')).toBe('make')
-    expect(parseWbGearQuery('')).toBeNull()
-    expect(parseWbGearQuery('chat')).toBeNull()
+    expect(linked.some((w) => w.id === 'wb-chat')).toBe(true)
   })
 
   it('node id prefix round-trips', () => {
