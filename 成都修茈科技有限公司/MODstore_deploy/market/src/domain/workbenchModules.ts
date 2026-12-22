@@ -28,7 +28,7 @@ export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
     key: 'chat',
     label: '智能对话',
     route: { name: 'workbench-home' },
-    loadView: () => import('../views/WorkbenchHomeView.vue'),
+    loadView: () => import('@host/views/ChatView.vue'),
   },
   {
     key: 'market',
@@ -52,7 +52,7 @@ export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
     key: 'employees',
     label: '我的员工',
     route: { name: 'workbench-employees' },
-    loadView: () => import('../views/MyEmployeesView.vue'),
+    loadView: () => import('@host/views/EmployeeWorkspaceView.vue'),
   },
   {
     key: 'deliveries',
