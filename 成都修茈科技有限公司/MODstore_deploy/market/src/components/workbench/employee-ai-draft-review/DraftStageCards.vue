@@ -122,7 +122,7 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
     </div>
     <a
       v-if="sandboxWorkflowId"
-      :href="`/market/#/workbench/shell/workflow/${sandboxWorkflowId}`"
+      :href="`/market/workbench/shell/workflow/${sandboxWorkflowId}`"
       target="_blank"
       class="btn btn-sm emp-sandbox-warn__link"
     >去沙箱测试 →</a>

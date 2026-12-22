@@ -119,19 +119,46 @@ async def employee_ai_draft(
                     )
 
             q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+            state: dict[str, Any] = {"stage": "init", "terminal": False}
 
             async def _on_ev(ev: Dict[str, Any]) -> None:
+                if ev.get("stage"):
+                    state["stage"] = str(ev["stage"])
+                if ev.get("event") in {"pipeline_done", "pipeline_error"}:
+                    state["terminal"] = True
                 await q.put(ev)
 
             async def _run_and_sentinel() -> None:
                 try:
-                    await run_pipeline(
+                    result = await run_pipeline(
                         body.brief,
                         llm=llm,
                         on_event=_on_ev,
                         eligible_workflows=eligible_wfs,
                         generate_workflow_fallback=_gen_wf_fallback,
                     )
+                    if result is None and not state["terminal"]:
+                        await _on_ev(
+                            {
+                                "event": "pipeline_error",
+                                "stage": state["stage"],
+                                "error": "员工生成未完成，请重试或检查模型服务配置",
+                            }
+                        )
+                except Exception as exc:  # pragma: no cover - defensive SSE error boundary
+                    _LOG.exception(
+                        "employee_ai_draft failed at stage=%s user_id=%s",
+                        state["stage"],
+                        user.id,
+                    )
+                    if not state["terminal"]:
+                        await _on_ev(
+                            {
+                                "event": "pipeline_error",
+                                "stage": state["stage"],
+                                "error": str(exc) or type(exc).__name__,
+                            }
+                        )
                 finally:
                     await q.put(None)
 

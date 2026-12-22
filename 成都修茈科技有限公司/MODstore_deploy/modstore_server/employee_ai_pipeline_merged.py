@@ -66,11 +66,31 @@ class PricingHint:
 
 
 def _parse_json(text: str) -> _facade().Tuple[_facade().Optional[_facade().Any], str]:
-    raw = _facade()._strip_json_fence(text)
+    raw = (
+        _facade()
+        .re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=_facade().re.I)
+        .strip()
+    )
+    raw = _facade()._strip_json_fence(raw)
     try:
         return (_facade().json.loads(raw), "")
-    except _facade().json.JSONDecodeError as e:
-        return (None, f"JSON 解析失败: {e}")
+    except _facade().json.JSONDecodeError as first_err:
+        fence = _facade().re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", raw, flags=_facade().re.I)
+        candidates = [fence.group(1).strip()] if fence else []
+        spans = []
+        for open_ch, close_ch in (("{", "}"), ("[", "]")):
+            start = raw.find(open_ch)
+            end = raw.rfind(close_ch)
+            if 0 <= start < end:
+                spans.append((start, raw[start : end + 1]))
+        spans.sort(key=lambda item: item[0])
+        candidates.extend(text for _, text in spans)
+        for candidate in candidates:
+            try:
+                return (_facade().json.loads(candidate), "")
+            except _facade().json.JSONDecodeError:
+                continue
+        return (None, f"JSON 解析失败: {first_err}")
 
 
 async def stage_parse_intent(
@@ -1052,7 +1072,9 @@ async def run_pipeline(
     await _emit("stage_start", "parse_intent")
     intent, err = await _facade().stage_parse_intent(brief, llm)
     if err or intent is None:
-        await _emit("stage_error", "parse_intent", error=err or "意图解析失败", retryable=True)
+        message = err or "意图解析失败"
+        await _emit("stage_error", "parse_intent", error=message, retryable=True)
+        await _emit("pipeline_error", "parse_intent", error=message)
         return None
     await _emit("stage_done", "parse_intent", data=_facade().asdict(intent))
     await _emit("stage_start", "resolve_workflow")
@@ -1069,6 +1091,7 @@ async def run_pipeline(
     )
     if err:
         await _emit("stage_error", "resolve_workflow", error=err, retryable=True)
+        await _emit("pipeline_error", "resolve_workflow", error=err)
         return None
     await _emit(
         "stage_done",
@@ -1084,7 +1107,9 @@ async def run_pipeline(
     await _emit("stage_start", "design_v2")
     v2, err = await _facade().stage_design_v2(intent, wf_choice, llm, suggested_skills=skills)
     if err or v2 is None:
-        await _emit("stage_error", "design_v2", error=err or "配置设计失败", retryable=True)
+        message = err or "配置设计失败"
+        await _emit("stage_error", "design_v2", error=message, retryable=True)
+        await _emit("pipeline_error", "design_v2", error=message)
         return None
     await _emit("stage_done", "design_v2", data=_facade().asdict(v2))
     await _emit("stage_start", "suggest_pricing")
@@ -1100,12 +1125,14 @@ async def run_pipeline(
     await _emit("stage_start", "assemble")
     manifest, errs = _facade().stage_assemble(intent, wf_choice, v2, skills, pricing)
     if manifest is None:
+        message = "; ".join(errs) if errs else "装配失败"
         await _emit(
             "stage_error",
             "assemble",
-            error="; ".join(errs) if errs else "装配失败",
+            error=message,
             retryable=False,
         )
+        await _emit("pipeline_error", "assemble", error=message)
         return None
     if errs:
         await _emit("stage_done", "assemble", data=manifest, warnings=errs)

@@ -221,6 +221,7 @@ export function useAgentLoop() {
     const ctrl = new AbortController()
     const stop = () => ctrl.abort()
     const unwatch = watch([() => store.target, () => store.currentRunId], stop, { flush: 'sync' })
+    let lastStageError = ''
     opts?.signal?.addEventListener('abort', stop)
     if (opts?.signal?.aborted) stop()
     try {
@@ -234,6 +235,9 @@ export function useAgentLoop() {
         },
         ctrl,
         (ev) => {
+          if (ev.event === 'stage_error' && ev.error) {
+            lastStageError = String(ev.error)
+          }
           applyEmployeeDraftEvent(store, runId, ev)
           return ev.event === 'pipeline_done' || ev.event === 'pipeline_error'
         },
@@ -241,7 +245,8 @@ export function useAgentLoop() {
     } catch (e: unknown) {
       const run = store.agentRuns.find((item) => item.id === runId)
       if (run?.status === 'running') {
-        const message = (e as Error)?.name === 'AbortError' ? '已停止等待' : (e as Error)?.message || String(e)
+        const rawMessage = (e as Error)?.name === 'AbortError' ? '已停止等待' : (e as Error)?.message || String(e)
+        const message = rawMessage === '流意外结束' && lastStageError ? lastStageError : rawMessage
         if (store.currentRunId === runId && store.employeeDraftStatus.phase === 'running') {
           store.employeeDraftStatus.phase = 'error'
           store.employeeDraftStatus.fatalError = message

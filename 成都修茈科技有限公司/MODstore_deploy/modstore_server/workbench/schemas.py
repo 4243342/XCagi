@@ -22,7 +22,7 @@ _LOG = logging.getLogger("modstore_server.workbench_api")
 
 
 class EmployeeAiDraftBody(BaseModel):
-    brief: str = Field(..., min_length=3, max_length=8000)
+    brief: str = Field(..., min_length=3, max_length=30000)
     provider: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=128)
     suggested_id: Optional[str] = Field(None, max_length=64)

@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复 AI 员工生成流程多处阻断与错误信息丢失问题：将 `EmployeeAiDraftBody.brief` 上限从 8000 对齐至 30000（避免附件提取内容超 8000 字符直接 HTTP 422）；在 `employee_drafts.py` 为 SSE 任务补充异常边界并保证未产出终态事件时推送 `pipeline_error`；在 `run_pipeline` 致命 `stage_error` 后同步推送 `pipeline_error`；增强 `_parse_json` 剥离 `<think>` 标签及从带解释文本的回复中提取 JSON 对象/数组；在 `useAgentLoop.ts` 保留 `stage_error` 真实报错避免被「流意外结束」覆盖；同时修复 `useDraftPublish.ts` 与 `DraftStageCards.vue` 遗留的 `/market/#/workbench/shell/...` 无效 hash 链接。
 - 精简「制作 AI 员工」页面信息密度（克制改版）：去掉冗余说明副标题、步骤圆圈角标、「可选」后缀与基础记忆顶栏教学条；需求页收起可选「转人工通知」Webhook 到默认折叠的「更多设置」里，移除与顶部标签重复的次按钮，统一为单张清爽卡片和单一主操作「生成员工」；记忆页与空状态精简重复指引文案。
 - 修复 `test_workbench_components.py` 中硬编码 30MB 上传上限导致 `public-advisor-api` 失败的问题，改为复用 `MAX_UPLOAD_BYTES` / `READ_CHUNK_BYTES`（对齐 `#3282` 的 100MB 上限）。
 - 修复自动知识召回超长输入被静默截断到 4000 字符仍标「已完成检索」的问题：统一复用 `AUTOMATIC_QUERY_CHAR_LIMIT` / `bounded_recall_query`，截断时原目标证据回执记录实际检索前缀、`query_truncated`、`original_query_length` 且错误码标为 `recall_query_truncated`，对话入口标 `chat_knowledge_incomplete=True`，并抑制截断前缀空命中污染知识缺口；显式选库与预算、权限围栏保持不变（#3258）。

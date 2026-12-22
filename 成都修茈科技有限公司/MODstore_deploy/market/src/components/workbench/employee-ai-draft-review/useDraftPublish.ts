@@ -140,7 +140,7 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
     // Persist full manifest so WorkbenchShell can hydrate without an API round-trip
     const manifest = _buildManifest()
     sessionStorage.setItem('modstore_employee_prefill', JSON.stringify(manifest))
-    window.open(`/market/#/workbench/shell/employee/${encodeURIComponent(id)}?fromAi=1`, '_blank')
+    window.open(`/market/workbench/shell/employee/${encodeURIComponent(id)}?fromAi=1`, '_blank')
   }
 
   return { publishLoading, publishError, publish, openInAuthoring }

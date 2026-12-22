@@ -784,6 +784,10 @@ async def test_pipeline_stage1_failure_aborts():
     assert error_ev is not None
     assert error_ev["stage"] == "parse_intent"
     assert error_ev["retryable"] is True
+    terminal_ev = next((e for e in events if e.get("event") == "pipeline_error"), None)
+    assert terminal_ev is not None
+    assert terminal_ev["stage"] == "parse_intent"
+    assert terminal_ev["error"] == error_ev["error"]
 
 
 @pytest.mark.asyncio
@@ -808,3 +812,24 @@ async def test_pipeline_skills_error_non_fatal():
     )
     assert skill_err is not None
     assert skill_err["retryable"] is False
+
+
+def test_parse_json_handles_think_tags_and_embedded_payloads():
+    from modstore_server.employee_ai_pipeline import _parse_json
+
+    data, err = _parse_json(
+        '<think>先分析用户需求</think>\n好的，结果如下：\n```json\n{"id":"cs-bot"}\n```\n说明文字。'
+    )
+    assert err == ""
+    assert data == {"id": "cs-bot"}
+
+    arr, err = _parse_json('推荐技能：[{"name":"查订单","brief":"查物流"}] 以上。')
+    assert err == ""
+    assert arr == [{"name": "查订单", "brief": "查物流"}]
+
+
+def test_employee_draft_body_accepts_attachments_over_8000_chars():
+    from modstore_server.workbench.schemas import EmployeeAiDraftBody
+
+    body = EmployeeAiDraftBody(brief="需求\n" + "甲" * 15000)
+    assert len(body.brief) == 15003
