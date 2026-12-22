@@ -194,6 +194,20 @@ describe('SimpleEmployeeMaker', () => {
     expect(extractText).toHaveBeenCalledWith(raw)
   })
 
+  it('accepts reference files up to 100MB and skips those above', async () => {
+    const wrapper = mount(SimpleEmployeeMaker)
+    const input = wrapper.find('[data-testid="maker-file-input"]')
+    const ok = new File(['x'], 'spec-90m.pdf', { type: 'application/pdf' })
+    Object.defineProperty(ok, 'size', { value: 90 * 1024 * 1024 })
+    const tooBig = new File(['x'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(tooBig, 'size', { value: 100 * 1024 * 1024 + 1 })
+    Object.defineProperty(input.element, 'files', { value: [ok, tooBig], configurable: true })
+    await input.trigger('change')
+    const names = wrapper.findAll('.maker-file__name').map((n) => n.text())
+    expect(names).toEqual(['spec-90m.pdf'])
+    expect(wrapper.find('.maker-error').text()).toContain('100MB')
+  })
+
   it('accepts more than 8 reference files without a count limit', async () => {
     const wrapper = mount(SimpleEmployeeMaker)
     const input = wrapper.find('[data-testid="maker-file-input"]')

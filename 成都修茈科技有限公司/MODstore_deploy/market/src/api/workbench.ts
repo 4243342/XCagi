@@ -151,7 +151,11 @@ export const knowledge = {
   knowledgeExtractText: (file: File) => {
     const form = new FormData()
     form.append('file', file)
-    return req<{ text?: string }>('/api/knowledge/extract-text', { method: 'POST', body: form })
+    return req<{ text?: string }>('/api/knowledge/extract-text', {
+      method: 'POST',
+      body: form,
+      timeoutMs: 600_000,
+    })
   },
   knowledgeSearch: (query: string, limit = 6, opts?: { embeddingProvider?: string; embeddingModel?: string }) =>
     req<KnowledgeRetrieveResponse>('/api/knowledge/search', {

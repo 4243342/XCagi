@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Callable, Dict, List
 
 from fastapi import HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from modstore_server import rag_service, vector_engine
 from modstore_server.embedding_service import EmbeddingConfigError, embed_texts
@@ -55,7 +56,8 @@ async def upload_document(
 
     filename = (file.filename or "upload.txt").strip()
     raw = await file.read()
-    text, chunks, chunk_metas = parse_and_chunk_with_metadata(
+    text, chunks, chunk_metas = await run_in_threadpool(
+        parse_and_chunk_with_metadata,
         filename,
         raw,
         chunk_strategy=effective_strategy,

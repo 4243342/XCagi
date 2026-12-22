@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import HTTPException
 from starlette.datastructures import UploadFile
 
-MAX_UPLOAD_BYTES = 30 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 READ_CHUNK_BYTES = 1024 * 1024
 
 

@@ -125,6 +125,12 @@ async def test_employee_bind_knowledge_requires_items(tmp_path, isolated_db):
     assert exc.value.status_code == 400
 
 
+def test_knowledge_upload_limit_allows_100mb():
+    from modstore_server import knowledge_ingest
+
+    assert knowledge_ingest.MAX_UPLOAD_BYTES >= 100 * 1024 * 1024
+
+
 def test_wechat_notify_skips_without_trigger_keyword():
     from modstore_server import employee_executor_merged_mod1 as exec_mod
 

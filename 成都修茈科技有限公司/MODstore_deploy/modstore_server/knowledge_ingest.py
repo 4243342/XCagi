@@ -26,7 +26,7 @@ from modstore_server.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".json", ".csv", ".pdf", ".docx", ".xlsx"}
-MAX_UPLOAD_BYTES = int(os.environ.get("MODSTORE_KB_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
+MAX_UPLOAD_BYTES = int(os.environ.get("MODSTORE_KB_MAX_UPLOAD_BYTES", str(100 * 1024 * 1024)))
 
 _CHUNK_STRATEGY = (os.environ.get("MODSTORE_KB_CHUNK_STRATEGY") or "fixed").strip().lower()
 

@@ -67,7 +67,7 @@
             @change="onFilesChange"
           />
           <button type="button" class="btn maker-upload__btn" :disabled="busy" @click="openFilePicker">＋ 上传参考资料（可选）</button>
-          <span class="maker-hint">产品手册、规则文档等，单个 ≤ 20MB，数量不限</span>
+          <span class="maker-hint">产品手册、规则文档等，单个 ≤ 100MB，数量不限</span>
         </div>
 
         <div class="maker-handoff">
@@ -141,7 +141,7 @@
               @upload-change="onMemoryAttachUpload"
               @delete-card="onMemoryAttachDelete"
             />
-            <span class="maker-hint">支持 PDF / Word / Excel / TXT / 图片（≤ 20MB，最多 6 个），生成员工时写入员工专属知识库</span>
+            <span class="maker-hint">支持 PDF / Word / Excel / TXT / 图片（单个 ≤ 100MB，最多 6 个），生成员工时写入员工专属知识库</span>
           </div>
 
           <div class="memory-compose">
@@ -309,7 +309,8 @@ interface ChatMessage {
 }
 
 const MAX_MEMORY_FILES = 6
-const MAX_FILE_BYTES = 20 * 1024 * 1024
+const MAX_FILE_BYTES = 100 * 1024 * 1024
+const MAX_FILE_MB = MAX_FILE_BYTES / 1024 / 1024
 const MAX_CHAT_FILE_CHARS = 6000
 const MEMORY_CATEGORIES = ['事实', '规则', '话术', 'FAQ', '禁用项', '其他']
 
@@ -382,7 +383,7 @@ function onFilesChange(event: Event) {
   const accepted: PickedFile[] = []
   for (const file of picked) {
     if (file.size > MAX_FILE_BYTES) {
-      errorText.value = `文件「${file.name}」超过 20MB，已跳过`
+      errorText.value = `文件「${file.name}」超过 ${MAX_FILE_MB}MB，已跳过`
       continue
     }
     accepted.push({
@@ -710,7 +711,7 @@ function addMemoryFile(file: File) {
     return
   }
   if (file.size > MAX_FILE_BYTES) {
-    memoryError.value = `文件「${file.name}」超过 20MB，已跳过`
+    memoryError.value = `文件「${file.name}」超过 ${MAX_FILE_MB}MB，已跳过`
     return
   }
   const item: PickedFile = {

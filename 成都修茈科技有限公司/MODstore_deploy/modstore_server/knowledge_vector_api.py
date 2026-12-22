@@ -8,6 +8,7 @@ import os
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from modstore_server.api.deps import _get_current_user
 from modstore_server.embedding_service import (
@@ -85,7 +86,9 @@ async def api_upload_document(
 ):
     filename = (file.filename or "upload.txt").strip()
     raw = await file.read()
-    text, chunks, chunk_metas = parse_and_chunk_with_metadata(filename, raw)
+    text, chunks, chunk_metas = await run_in_threadpool(
+        parse_and_chunk_with_metadata, filename, raw
+    )
     doc_id = make_doc_id(user.id, filename, raw)
     try:
         sf = get_session_factory()
@@ -122,7 +125,9 @@ async def api_extract_text(file: UploadFile = File(...), user: User = Depends(_g
     filename = (file.filename or "upload.txt").strip()
     raw = await file.read()
     try:
-        text, _chunks, _metas = parse_and_chunk_with_metadata(filename, raw)
+        text, _chunks, _metas = await run_in_threadpool(
+            parse_and_chunk_with_metadata, filename, raw
+        )
     except HTTPException:
         raise
     max_chars = int(os.environ.get("MODSTORE_KB_INLINE_MAX_CHARS", str(20_000)))

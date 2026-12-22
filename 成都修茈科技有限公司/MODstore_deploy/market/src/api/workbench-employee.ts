@@ -63,6 +63,10 @@ export const workbenchEmployee = {
     form.append('employee_id', employeeId)
     form.append('memories', JSON.stringify(memories || []))
     for (const f of files) form.append('files', f)
-    return req('/api/workbench/employee-bind-knowledge', { method: 'POST', body: form })
+    return req('/api/workbench/employee-bind-knowledge', {
+      method: 'POST',
+      body: form,
+      timeoutMs: 600_000,
+    })
   },
 }
