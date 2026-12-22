@@ -1,5 +1,25 @@
 <template>
+  <AiStoreChat
+    v-if="viewMode === 'chat'"
+    :market-type="marketType"
+    :items="sortedItems"
+    :loading="loading"
+    :is-logged-in="authStore.isLoggedIn"
+    :auth-prompt="authPrompt"
+    :login-route="loginRoute"
+    :featured-packs="featuredPacks"
+    :avatar-for="avatarFor"
+    :mod-icon-class="modIconClass"
+    :collection-label="collectionLabel"
+    @select-type="setMarketType"
+    @switch-browse="openBrowse"
+    @open-pack="openPackBrowse"
+    @card-open="openCatalogDetail"
+    @download="downloadCard"
+    @clear-auth-prompt="clearAuthPrompt"
+  />
   <MarketStoreSurface
+    v-else
     class="market-catalog"
     :market-type="marketType" :current-tab="storeNav" :items="sortedItems"
     v-model:search-query="searchQ" v-model:sort-by="sortBy"
@@ -11,7 +31,10 @@
     @select-type="setMarketType" @select-tab="selectNav" @search="applyFilters" @quick-search="quickSearch"
     @card-open="openCatalogDetail"
   >
-    <template #back><a href="/index.html" class="store-back"><i class="fa fa-arrow-left" aria-hidden="true"></i><span>返回官网</span></a></template>
+    <template #back>
+      <a href="/index.html" class="store-back"><i class="fa fa-arrow-left" aria-hidden="true"></i><span>返回官网</span></a>
+      <button type="button" class="store-back" @click="viewMode = 'chat'"><i class="fa fa-comments" aria-hidden="true"></i><span>智能对话</span></button>
+    </template>
     <template #stats>
       <span v-if="authStore.isLoggedIn"><strong>{{ purchasedCount }}</strong> 当前已购</span>
     </template>
@@ -115,6 +138,7 @@ import { employeeAvatarUrl } from '../../../../../xc/frontend/src/utils/employee
 import type { AiStoreItem, StoreNavId } from './ai-store/aiStoreTypes'
 import AdminDigestUnlockModal from '../components/admin/AdminDigestUnlockModal.vue'
 import { useAdminDigestUnlock } from '../composables/useAdminDigestUnlock'
+import AiStoreChat from './ai-store/AiStoreChat.vue'
 import AiStoreFilters from './ai-store/AiStoreFilters.vue'
 import AiStoreCardActions from './ai-store/AiStoreCardActions.vue'
 import { useAiStoreCatalog } from './ai-store/useAiStoreCatalog'
@@ -142,6 +166,14 @@ const {
   applyFilters, setStoreNav, setMaterialCategory, setArtifact, setIndustry, setLicenseScope, setSecurityLevel,
   resetFilters,
 } = useAiStoreCatalog()
+
+const initialBrowse = Boolean(
+  route.query.view === 'browse' ||
+  String(route.query.q || '').trim() ||
+  String(route.query.nav || '').trim() ||
+  String(route.query.attachModId || '').trim(),
+)
+const viewMode = ref<'chat' | 'browse'>(initialBrowse ? 'browse' : 'chat')
 
 const {
   open: digestOpen,
@@ -192,6 +224,18 @@ const featuredPacks = computed(() => MARKET_FEATURED_PACKS.map(pack => ({
 })))
 function selectNav(id: string) {
   if (id === 'industry_mod' || employeeNavTabs.some(tab => tab.id === id)) setStoreNav(id as StoreNavId)
+}
+function openBrowse(query = '') {
+  const q = query.trim()
+  if (q) {
+    searchQ.value = q
+    applyFilters()
+  }
+  viewMode.value = 'browse'
+}
+function openPackBrowse(tab: string) {
+  selectNav(tab)
+  viewMode.value = 'browse'
 }
 function openCatalogDetail(item: AiStoreItem) {
   if (item?.id !== undefined && item?.id !== '') {

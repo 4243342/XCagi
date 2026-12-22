@@ -264,7 +264,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Attachments, BubbleList, Welcome, XSender } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
 import { ElTag } from 'element-plus/es/components/tag/index'
@@ -339,6 +339,12 @@ const files = ref<PickedFile[]>([])
 const busy = ref(false)
 const errorText = ref('')
 const handoffWebhook = ref('')
+
+onMounted(() => {
+  if (typeof window === 'undefined' || requirement.value.trim()) return
+  const prefill = (new URLSearchParams(window.location.search).get('brief') || '').trim()
+  if (prefill) requirement.value = prefill.slice(0, 2000)
+})
 
 const agentLoop = useAgentLoop()
 const store = useWorkbenchStore()

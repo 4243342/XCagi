@@ -1,4 +1,5 @@
 ## Unreleased
+- 将 AI 市场页（`/market/ai-store`）收敛为「智能对话」主形态：新增共享匹配与意图识别模块 `xc/frontend/src/views/mod-store/marketChatHelpers.ts`（真实公开目录同义词匹配 + 找现成 / 制作员工分流）及 `AiStoreChat.vue` 对话流界面（空态 4 枚快捷词、精选员工包、对话内嵌真实卡片与下载/详情操作、无匹配或制作意图一键带上需求跳转制作页）；`/market/ai-store` 隐藏重复的右下角「小 C · 在线接待」悬浮球；保留「浏览目录」一键切换回完整货架与筛选（带 `?q=`、`?nav=`、`?attachModId=`、`?view=browse` 参数直链自动进入目录视图）；`SimpleEmployeeMaker.vue` 支持 `?brief=` 预填需求。
 - 修复 AI 市场页（`/market/ai-store`）桌面与移动端布局问题：修复右下角「小 C · 在线接待」悬浮球文字孤字折行并增加列表底部安全留白避免遮挡卡片「详情」按钮；「员工包」精选卡改为桌面自适应 3 列等宽、手机 1 列并收紧右侧图标留白，消除空白格与标题硬折行；桌面搜索框铺满容器并让排序下拉框与标题居中对齐；统一工具栏「高级筛选」与按钮高度、拉开手机顶部切换条间距；去掉顶部重复的第二枚登录入口并修复 `<main>` 嵌套无障碍地标。
 - 补齐「制作 AI 员工」与「我的员工」入口：在 AI 市场页（`/market/ai-store`）工具栏新增「制作 AI 员工」主按钮（未登录自动跳登录并回跳 `/workbench/employee`）和登录后「我的员工」入口；在工作台客户侧边栏（`SidebarCustomerLinks.vue`）新增「制作 AI 员工」「我的员工」导航项；在「我的员工」页顶栏新增「＋ 制作 AI 员工」按钮。
 - 经管理员审阅批准，更新 `xc/scripts/dev/modstore_contract.py` 中 `PINNED_STORE_TREES["modstore_server"]` 为 `3f1d1a1657daf7b45270bfdecc303faed513dc5a`（覆盖已合入的 `#3277`–`#3290`，保持 `modman` 独立不变），恢复 `mod-ecosystem` 联验契约基线（#3248、#3288、#3289）。
