@@ -1482,7 +1482,10 @@ class SQLAlchemyAgentRunRepository:
             record = db.get(AgentRunRecord, str(run_id or ""))
             return self._record_to_run(record) if record is not None else None
 
-    def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]:
+    def get_many(
+        self, run_ids: list[str], *, observed: dict[str, str] | None = None
+    ) -> dict[str, AgentRun]:
+        """Optionally retain the exact payload decoded for each row for a later locked check."""
         from app.db.models.agent import AgentRunRecord
 
         ids = list(dict.fromkeys(run_ids))
@@ -1497,6 +1500,8 @@ class SQLAlchemyAgentRunRepository:
                 )
                 for row in rows:
                     runs[row.run_id] = self._record_to_run(row)
+                    if observed is not None:
+                        observed[row.run_id] = row.payload_json
             return runs
 
     def list_recent(

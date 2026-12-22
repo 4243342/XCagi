@@ -221,6 +221,12 @@ class XiaoxBindingStore:
             raise XiaoxBindingError("binding_missing", "Xiaox 运行绑定不存在")
         return XiaoxBinding(run)
 
+    @staticmethod
+    def _clone(previous: AgentRun) -> AgentRun:
+        # Fresh SQL metadata is a JSON tree, independent of the CAS snapshot.
+        cloned = json.loads(json.dumps(previous.metadata, ensure_ascii=False))
+        return copy.deepcopy(previous, {id(previous.metadata): cloned})
+
     def update(
         self,
         run_id: str,
@@ -241,9 +247,7 @@ class XiaoxBindingStore:
                 if previous is None:
                     raise XiaoxBindingError("binding_missing", "原任务不存在")
                 self._reject_legacy_binding(previous)
-                # Fresh SQL metadata is a JSON tree. Clone it independently of the CAS snapshot.
-                cloned = json.loads(json.dumps(previous.metadata, ensure_ascii=False))
-                current = copy.deepcopy(previous, {id(previous.metadata): cloned})
+                current = self._clone(previous)
                 metadata = current.metadata.setdefault(_KEY, {})
                 if generation is not None:
                     self._validate_current(current, metadata, generation, check_budget=check_budget)
@@ -533,7 +537,7 @@ class XiaoxBindingStore:
         metadata = binding.run.metadata[_KEY]
         if any(row.get("child_run_id") for row in (metadata.get("calls") or {}).values()):
             self._validate_current(binding.run, metadata, generation, check_budget=False)
-            binding = self.reconcile_active_time(binding.run_id)
+            binding = reconcile_runtime_time(self, binding.run_id, initial=binding)
             metadata = binding.run.metadata[_KEY]
         self._validate_current(binding.run, metadata, generation, check_budget=check_budget)
         return binding

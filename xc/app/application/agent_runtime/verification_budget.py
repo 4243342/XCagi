@@ -5,7 +5,7 @@ Only a host-owned running verification task may spend the SQL ledger reserve.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.application.agent_runtime.verification_budget_init import (  # noqa: F401
     INTERACTIVE_ACTIVE_SECONDS,
@@ -113,7 +113,6 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 from app.domain.task_lifecycle.budget import (  # noqa: F401
     AI_COST_BUDGET_KEYS,
@@ -175,6 +174,10 @@ def fence_time_observations(db, run) -> bool:
         for identity in ids:
             record = locked.get(identity)
             expected = children[identity]
+            if isinstance(expected, str):
+                if record is None or record.payload_json != expected:
+                    return False
+                continue
             if record is None or expected.get("run_id") != identity:
                 return False
             # Same identity and complete SQL projection. Legacy encodings still use the decoder.
@@ -381,12 +384,35 @@ def _queue_observation(repository, segment):
         }
 
 
-def reconcile_runtime_time(store: XiaoxBindingStore, run_id: str) -> XiaoxBinding:
-    return store.update(
-        run_id,
-        lambda run, metadata: fold_runtime_time(store.repository, run, metadata, initialize=False),
-        skip_unchanged=True,
-    )
+_TIME_FIELDS = ("active_budget", "active_seconds", "active_reserved_seconds")
+
+
+def reconcile_runtime_time(
+    store: XiaoxBindingStore, run_id: str, *, initial: XiaoxBinding | None = None
+) -> XiaoxBinding:
+    """Fold on private timing fields and fence even an unchanged observation."""
+    from app.application.agent_orchestrator.run_control import run_operation_lock
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    with run_operation_lock(f"xiaox.metadata:{run_id}"):
+        for _ in range(8):
+            if initial is None or initial.run_id != run_id:
+                initial = store.get(run_id)
+            previous, initial = initial.run, None
+            original = previous.metadata["xiaox_runtime"]
+            runtime = original.copy()
+            if "active_budget" in runtime:
+                runtime["active_budget"] = copy.deepcopy(runtime["active_budget"])
+            with time_budget_write(run_id):
+                fold_runtime_time(store.repository, previous, runtime, initialize=False)
+                current = previous
+                if runtime != original:
+                    current = store._clone(previous)
+                    for key in _TIME_FIELDS:
+                        current.metadata["xiaox_runtime"][key] = runtime[key]
+                if store.repository.save_if_unchanged(current, previous, skip_unchanged=True):
+                    return store.get(run_id)
+    raise XiaoxBindingError("binding_conflict", "任务状态已变化，请重新读取")
 
 
 def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -> None:
@@ -409,13 +435,27 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
         if child_id := call.get("child_run_id"):
             first_calls.setdefault(child_id, call_id)
     many = getattr(repository, "get_many", None)
-    children = many(sorted(first_calls)) if len(first_calls) > 1 and callable(many) else None
+    reads = _time_reads(run.run_id)
+    children = None
+    payloads = {}
+    if len(first_calls) > 1 and callable(many):
+        from app.application.agent_orchestrator.run_sql_repository import (
+            SQLAlchemyAgentRunRepository,
+        )
+
+        # The SQL decoder checks the row identity. Keep its source until this CAS only.
+        ids = sorted(first_calls)
+        children = (
+            many(ids, observed=payloads)
+            if reads and isinstance(repository, SQLAlchemyAgentRunRepository)
+            else many(ids)
+        )
     for child_id, call_id in first_calls.items():
         child = children.get(child_id) if children is not None else repository.get(child_id)
         if child is None or not _owned_time_child(run, child, calls[call_id]):
             raise XiaoxBindingError("evidence_mismatch", "原子任务时间账的归属或调用绑定已变化")
-        if reads := _time_reads(run.run_id):
-            reads["children"][child_id] = child.to_dict()
+        if reads:
+            reads["children"][child_id] = payloads.get(child_id) or child.to_dict()
         execution = child.metadata.get("execution") or {}
         activity = execution.get("active_time")
         if not activity:
@@ -498,7 +538,7 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
     if metadata is not original and any(
         state.get(key) for key in ("measured", "unconfirmed", "legacy_unresolved")
     ):
-        for key in ("active_budget", "active_seconds", "active_reserved_seconds"):
+        for key in _TIME_FIELDS:
             original[key] = metadata[key]
 
 

@@ -427,6 +427,15 @@ def test_legacy_history_never_clears_an_existing_sql_stop(trusted_actor, reason)
     assert saved.metadata["tool_invocation_count"] == 17
 
 
+def _execute_action(setup, args):
+    return _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+
+
+def _customer_action(setup, call_id, action, **params):
+    args = {"call_id": call_id, "tool_id": "customers", "action": action, "params": params}
+    return _execute_action(setup, args)
+
+
 def test_request_input_is_durable_and_blocks_additional_actions(bridge_setup):
     setup = bridge_setup
     result = _invoke(
@@ -437,17 +446,7 @@ def test_request_input_is_durable_and_blocks_additional_actions(bridge_setup):
         setup.store.get(setup.run.run_id).metadata["waiting_input"]["question"] == "请提供客户名称"
     )
     with pytest.raises(XiaoxBindingError) as error:
-        _invoke(
-            setup.bridge,
-            setup.grant.mcp_token,
-            "execute_action",
-            {
-                "call_id": "read",
-                "tool_id": "customers",
-                "action": "query",
-                "params": {},
-            },
-        )
+        _customer_action(setup, "read", "query")
     assert error.value.code == "waiting_user"
 
 
@@ -459,24 +458,15 @@ def test_employee_gate_cannot_be_lost_or_override_actor_permissions(bridge_setup
     )
     args = {"call_id": "gated", "tool_id": "customers", "action": "query", "params": {}}
     with pytest.raises(XiaoxBindingError) as error:
-        _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+        _execute_action(setup, args)
     assert error.value.code == "gate_required"
     setup.bridge.gate = lambda tool, action, params: {"ok": False, "reason": "workspace blocked"}
     with pytest.raises(XiaoxBindingError) as error:
-        _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+        _execute_action(setup, args)
     assert error.value.code == "gate_denied"
     setup.bridge.gate = lambda tool, action, params: {"ok": True}
     with pytest.raises(XiaoxBindingError) as error:
-        _invoke(
-            setup.bridge,
-            setup.grant.mcp_token,
-            "execute_action",
-            {
-                **args,
-                "tool_id": "materials",
-                "action": "list",
-            },
-        )
+        _execute_action(setup, {**args, "tool_id": "materials", "action": "list"})
     assert error.value.code == "permission_denied"
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
 
@@ -502,46 +492,16 @@ def test_private_bridge_rejects_a_valid_token_for_another_run(bridge_setup):
 
 def test_waiting_approval_blocks_new_business_actions(bridge_setup):
     setup = bridge_setup
-    _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "pending",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    _customer_action(setup, "pending", "create", unit_name="fixture")
     with pytest.raises(XiaoxBindingError) as error:
-        _invoke(
-            setup.bridge,
-            setup.grant.mcp_token,
-            "execute_action",
-            {
-                "call_id": "second",
-                "tool_id": "customers",
-                "action": "query",
-                "params": {},
-            },
-        )
+        _customer_action(setup, "second", "query")
     assert error.value.code == "waiting_user"
     assert len(setup.store.repository.list_recent()) == 2
 
 
 def test_receipt_cannot_substitute_different_parameters(bridge_setup):
     setup = bridge_setup
-    receipt = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "write",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    receipt = _customer_action(setup, "write", "create", unit_name="fixture")
     child = setup.store.repository.get(receipt["run_id"])
     child.steps[0].params = {"unit_name": "changed-after-approval"}
     child.metadata["plan"]["nodes"][0]["params"] = child.steps[0].params
@@ -565,27 +525,22 @@ def test_revoke_after_child_is_saved_prevents_dispatch(bridge_setup, monkeypatch
     monkeypatch.setattr(setup.store, "record_call", record)
     monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", dispatched.append)
     with pytest.raises(XiaoxBindingError):
-        _invoke(
-            setup.bridge,
-            setup.grant.mcp_token,
-            "execute_action",
-            {
-                "call_id": "read",
-                "tool_id": "customers",
-                "action": "query",
-                "params": {},
-            },
-        )
+        _customer_action(setup, "read", "query")
     assert dispatched == []
     call = setup.store.get(setup.run.run_id).metadata["calls"]["read"]
     assert setup.store.repository.get(call["child_run_id"]).status == "cancelled"
 
 
-def test_projected_customer_read_returns_original_business_receipt(trusted_actor, monkeypatch, tmp_path):
-    setup = _make_bridge(
+@pytest.fixture
+def customer_read_bridge(trusted_actor, monkeypatch, tmp_path):
+    return _make_bridge(
         trusted_actor, monkeypatch, tmp_path, kind="read",
         customer_names=("fixture-customer",), message="查询客户档案",
     )
+
+
+def test_projected_customer_read_returns_original_business_receipt(customer_read_bridge, monkeypatch):
+    setup = customer_read_bridge
     tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
     assert "execute_read" in tools
     arguments = {"tool_id": "customers", "action": "query", "params": {"keyword": "fixture-customer"}}
@@ -610,13 +565,8 @@ def test_projected_customer_read_returns_original_business_receipt(trusted_actor
 
 
 
-def test_projected_read_validation_refusal_retains_identity_without_dispatch(
-    trusted_actor, monkeypatch, tmp_path
-):
-    setup = _make_bridge(
-        trusted_actor, monkeypatch, tmp_path, kind="read",
-        customer_names=("fixture-customer",), message="查询客户档案",
-    )
+def test_projected_read_validation_refusal_retains_identity_without_dispatch(customer_read_bridge):
+    setup = customer_read_bridge
     tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
     assert "execute_read" in tools
     result = setup.bridge.invoke(
@@ -631,6 +581,12 @@ def test_projected_read_validation_refusal_retains_identity_without_dispatch(
 
 
 
+def _described_customer_query(setup):
+    operation = {"tool_id": "customers", "action": "query"}
+    description = setup.bridge.invoke(setup.grant.mcp_token, "capability_describe", operation)
+    return {**operation, "schema_digest": description["capability"]["schema_digest"]}
+
+
 def test_tool_schema_diagnostics_run_only_after_rejection(bridge_setup, monkeypatch):
     from app.infrastructure.xiaox import tools as xiaox_tools
 
@@ -643,14 +599,7 @@ def test_tool_schema_diagnostics_run_only_after_rejection(bridge_setup, monkeypa
         return original(spec, params)
 
     monkeypatch.setattr(xiaox_tools, "action_schema_violation", trace_diagnostic)
-    description = setup.bridge.invoke(
-        setup.grant.mcp_token, "capability_describe",
-        {"tool_id": "customers", "action": "query"},
-    )
-    args = {
-        "tool_id": "customers", "action": "query",
-        "schema_digest": description["capability"]["schema_digest"],
-    }
+    args = _described_customer_query(setup)
     result = setup.bridge.invoke(
         setup.grant.mcp_token, "execute_action",
         {**args, "params": {"keyword": "direct"}, "call_id": "valid"},
@@ -682,7 +631,6 @@ def test_unprojected_action_is_not_started_and_creates_no_child(bridge_setup):
 
 
 def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_setup, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     setup = bridge_setup
@@ -694,12 +642,7 @@ def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_se
             ai_cost_budget_units=10 + parent.metadata.get("ai_cost_units_total", 0)
         ),
     )
-    description = setup.bridge.invoke(
-        setup.grant.mcp_token,
-        "capability_describe",
-        {"tool_id": "customers", "action": "query"},
-    )
-    digest = description["capability"]["schema_digest"]
+    args = _described_customer_query(setup)
     original_dispatch = setup.bridge.orchestrator.execute_dispatched_run
     both_dispatched = Barrier(2)
 
@@ -713,13 +656,7 @@ def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_se
         return setup.bridge.invoke(
             setup.grant.mcp_token,
             "execute_action",
-            {
-                "call_id": f"independent-{keyword}",
-                "tool_id": "customers",
-                "action": "query",
-                "schema_digest": digest,
-                "params": {"keyword": keyword},
-            },
+            {"call_id": f"independent-{keyword}", **args, "params": {"keyword": keyword}},
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -734,11 +671,8 @@ def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_se
 
 
 @pytest.mark.parametrize("change", ["generation", "digest", "cleared", "malformed"])
-def test_read_projection_rejects_stale_publication(trusted_actor, monkeypatch, tmp_path, change):
-    setup = _make_bridge(
-        trusted_actor, monkeypatch, tmp_path, kind="read",
-        customer_names=("fixture-customer",), message="查询客户档案",
-    )
+def test_read_projection_rejects_stale_publication(customer_read_bridge, monkeypatch, change):
+    setup = customer_read_bridge
     args = {"tool_id": "customers", "action": "query", "params": {}}
     assert "execute_read" in {
         tool.name for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)
