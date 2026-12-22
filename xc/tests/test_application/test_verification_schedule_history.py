@@ -297,7 +297,20 @@ def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions,
         assert not budget.fence_time_observations(db, parent)
 
 
-def _timed_rows(sessions, ids):
+@pytest.mark.parametrize("extra", [None, float("nan"), "\ud800"])
+def test_run_payload_preserves_numeric_identity_and_historical_values(extra):
+    from app.application.agent_orchestrator.run_record_mapping import _record_to_run
+
+    data = {"item": 2**64 + 1, "amount": 1.0000000000000002, "legacy": extra}
+    row = _row("original", data)
+    decoded = _record_to_run(row)
+    assert decoded.metadata == json.loads(row.payload_json)["metadata"]
+    assert type(decoded.metadata["item"]) is int and decoded.metadata["item"] == data["item"]
+    row.payload_json += " trailing"
+    assert _record_to_run(row) is None
+
+
+def _timed_rows(sessions, ids, receipt_size=0):
     AgentRunRecord.__table__.create(sessions.kw["bind"])
     calls = {key: {"child_task_id": key, "child_run_id": key} for key in ids}
     metadata = {"runtime_config": {"max_active_seconds": 60}, "calls": calls}
@@ -305,6 +318,7 @@ def _timed_rows(sessions, ids):
         db.add(_row("parent", {"runtime_type": "xiaox", "xiaox_runtime": metadata}))
         for key in ids:
             db.add(_row(key, {
+                "receipt": "x" * receipt_size,
                 "runtime_context": {"task_id": key, "parent_run_id": "parent"},
                 "execution": {"active_time": {
                     "version": 1, "parent_call_id": key, "parent_run_id": "parent",
@@ -314,8 +328,9 @@ def _timed_rows(sessions, ids):
     return metadata
 
 
-def test_clock_reads_every_payload_but_decodes_only_changes_per_call(admission_sessions, mocker):
-    metadata = _timed_rows(admission_sessions, ["first", "last"])
+@pytest.mark.parametrize("size", [0, 230_000])
+def test_clock_reads_every_payload_but_decodes_only_changes_per_call(admission_sessions, mocker, size):
+    metadata = _timed_rows(admission_sessions, ["first", "last"], size)
     repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions, auto_create=False)
     parent = repo.get("parent")
     calls = metadata["calls"]

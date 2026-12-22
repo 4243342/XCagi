@@ -22,7 +22,7 @@ from app.application.agent_orchestrator import (
 )
 from app.application.agent_orchestrator.run_models import RunContextScope
 from app.application.agent_orchestrator.run_sql_repository import preserve_run_evidence
-from app.db.models.agent import AgentRunRecord
+from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
@@ -418,11 +418,20 @@ def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypat
         engine.dispose()
 
 
-def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(tmp_path, monkeypatch):
+@pytest.fixture
+def sqlite_engine(tmp_path, request):
+    def open_database(name):
+        engine = create_engine(f"sqlite:///{tmp_path / name}")
+        request.addfinalizer(engine.dispose)
+        return engine
+
+    return open_database
+
+
+def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(sqlite_engine, monkeypatch):
     from app.application.agent_orchestrator import chat_trace
 
-    url = f"sqlite:///{tmp_path / 'save-receipt-race.sqlite'}"
-    engines = [create_engine(url) for _ in range(2)]
+    engines = [sqlite_engine("save-receipt-race.sqlite") for _ in range(2)]
     repo, writer = [
         SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=e)) for e in engines
     ]
@@ -443,20 +452,16 @@ def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(tmp_
             )
 
     event.listen(engines[0], "before_cursor_execute", returned_before_write)
-    try:
-        repo.save(stale)
-        final = writer.get(original.run_id)
-        assert injected == [True]
-        assert final.metadata["non_retryable"] is True
-        assert final.metadata["recovery"]["state"] == "manual_reconciliation_required"
-        assert final.metadata["stream_tool_audit"][0]["record"]["receipt"] == "committed-once"
-        assert {item.event_type for item in final.events} >= {
-            "run.observation_interrupted",
-            "tool.receipt_observed",
-        }
-    finally:
-        for engine in engines:
-            engine.dispose()
+    repo.save(stale)
+    final = writer.get(original.run_id)
+    assert injected == [True]
+    assert final.metadata["non_retryable"] is True
+    assert final.metadata["recovery"]["state"] == "manual_reconciliation_required"
+    assert final.metadata["stream_tool_audit"][0]["record"]["receipt"] == "committed-once"
+    assert {item.event_type for item in final.events} >= {
+        "run.observation_interrupted",
+        "tool.receipt_observed",
+    }
 
 
 def test_parent_receipts_keep_sql_order_and_detach_only_retained_evidence():
@@ -530,13 +535,9 @@ def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(scope_
 
 
 @pytest.fixture
-def scope_book(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'scope.db'}")
-    factory = sessionmaker(bind=engine)
-    try:
-        yield SQLAlchemyAgentRunRepository(session_factory=factory), factory
-    finally:
-        engine.dispose()
+def scope_book(sqlite_engine):
+    factory = sessionmaker(bind=sqlite_engine("scope.db"))
+    return SQLAlchemyAgentRunRepository(session_factory=factory), factory
 
 
 def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(scope_book):
@@ -591,6 +592,16 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     assert any(RECOVERY_INDEX in row[3] for row in plans[2]), plans[2]
 
 
+def _statements(engine):
+    statements = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, many):
+        statements.append(statement)
+
+    return statements
+
+
 def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions):
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
 
@@ -600,12 +611,7 @@ def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions)
     run.metadata["runtime_context"] = {"tenant_id": "t1", "task_id": "shared"}
     run = repo.save(run)
     run.metadata["state_dimensions"] = {"verification_status": "passed"}
-    statements = []
-
-    @event.listens_for(engine, "before_cursor_execute")
-    def capture(conn, cursor, statement, parameters, context, many):
-        statements.append(statement)
-
+    statements = _statements(engine)
     saved = repo.save(run)
     # The lock and the independent committed read both load the complete run.
     reads = [sql for sql in statements if sql.startswith("SELECT") and "FROM agent_runs" in sql]
@@ -615,10 +621,44 @@ def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions)
     if engine.dialect.name == "postgresql":
         assert sum("FOR NO KEY UPDATE" in sql for sql in statements) == 2
         assert not any("SET status=agent_runs.status" in sql for sql in statements)
+    else:
+        assert sum("SET status=agent_runs.status" in sql for sql in statements) == 1
+        assert not any("SET updated_at=agent_tasks.updated_at" in sql for sql in statements)
     task = repo.get_task(tenant_id="t1", user_id="owner", task_id="shared")
     assert task.metadata["state_dimensions"] == run_state_dimensions(saved)
     assert task.metadata["state_dimensions"]["verification_status"] != "passed"
     assert repo.get_task(tenant_id="t2", user_id="owner", task_id="shared") is None
+
+
+def test_sqlite_writer_refreshes_stale_task_and_recreates_a_missing_projection(scope_book):
+    repo, sessions = scope_book
+    run = repo.save(_scope_run("owner", "shared"))
+    with sessions.begin() as db:
+        task = db.query(AgentTaskRecord).one()
+        db.execute(text("UPDATE agent_tasks SET run_count=9"))
+        assert task.run_count == 1
+        repo.save_in_session(db, run)
+        assert task.run_count == 9
+        db.delete(task)
+        db.flush()
+        repo.save_in_session(db, run)
+        assert db.query(AgentTaskRecord).one().active_run_id == run.run_id
+
+
+def test_sqlite_task_writer_is_local_to_the_original_connection(scope_book, sqlite_engine):
+    repo, sessions = scope_book
+    run = repo.save(_scope_run("owner", "shared"))
+    other = sqlite_engine("tasks.db")
+    AgentTaskRecord.__table__.create(other)
+    statements = _statements(other)
+    for missing in (True, False):
+        with sessions.begin() as db:
+            db.bind_mapper(AgentTaskRecord, other)
+            statements.clear()
+            repo.save_in_session(db, run)
+            assert "SET updated_at=agent_tasks.updated_at" in statements[0]
+            assert any(sql.startswith("INSERT") for sql in statements) is missing
+            assert db.query(AgentTaskRecord).one().active_run_id == run.run_id
 
 
 def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None:
@@ -664,26 +704,21 @@ def _visible_scoped_task_ids(repo, user_id: str) -> list[str]:
     return [task.task_id for task in scoped_tasks(repo, principal=principal, limit=200)]
 
 
-def test_scope_authority_isolated_across_databases(tmp_path) -> None:
+def test_scope_authority_isolated_across_databases(sqlite_engine) -> None:
     user_id = "scope-database-owner"
-    engines = [create_engine(f"sqlite:///{tmp_path / name}") for name in ("a.db", "b.db")]
-    try:
-        first, second = [
-            SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-            for engine in engines
-        ]
-        first.save(_scope_run(user_id, "safe-a", "allowed-mod"))
-        second.save(_scope_run(user_id, "secret-b", "other-mod"))
-        assert first.list_run_scopes(user_id=user_id) == {
-            "safe-a": [(user_id, "tenant-1", "allowed-mod")]
-        }
-        assert second.list_run_scopes(user_id=user_id) == {
-            "secret-b": [(user_id, "tenant-1", "other-mod")]
-        }
-        assert _visible_scoped_task_ids(second, user_id) == []
-    finally:
-        for engine in engines:
-            engine.dispose()
+    first, second = [
+        SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=sqlite_engine(name)))
+        for name in ("a.db", "b.db")
+    ]
+    first.save(_scope_run(user_id, "safe-a", "allowed-mod"))
+    second.save(_scope_run(user_id, "secret-b", "other-mod"))
+    assert first.list_run_scopes(user_id=user_id) == {
+        "safe-a": [(user_id, "tenant-1", "allowed-mod")]
+    }
+    assert second.list_run_scopes(user_id=user_id) == {
+        "secret-b": [(user_id, "tenant-1", "other-mod")]
+    }
+    assert _visible_scoped_task_ids(second, user_id) == []
 
 
 def test_scope_authority_refreshes_after_a_session_commit(scope_book) -> None:

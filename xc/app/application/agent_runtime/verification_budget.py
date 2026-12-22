@@ -110,7 +110,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from app.domain.task_lifecycle.budget import (  # noqa: F401
     AI_COST_BUDGET_KEYS,
@@ -131,23 +131,25 @@ _TIME_DECODE: ContextVar[Any] = ContextVar("agent_time_decode", default=None)
 @contextmanager
 def time_decode_scope():
     """Reuse private clock and cost reads only for identical SQL (run_id, payload_json) rows."""
-    @lru_cache(maxsize=128)
-    def cached(read, row):
-        return read(row)
+    # Retain one working set, at most 128 rows and 16 Mi characters of source
+    # JSON in total. Small sibling sets can include complete 100-item receipts.
+    @lru_cache(maxsize=1)
+    def pool(slots):
+        return lru_cache(maxsize=slots)(lambda read, row: read(row))
 
-    def decode(read, row):
-        lookup, text = cached, row.payload_json
-        if lookup is None or type(text) is not str or len(text) > 131072:
+    def decode(read, row, *, slots):
+        current, text = pool, row.payload_json
+        if current is None or type(text) is not str or len(text) > (16 << 20) // slots:
             return read(row)
-        return lookup(read, row)
+        return current(slots)(read, row)
 
     token = _TIME_DECODE.set(decode)
     try:
         yield
     finally:
         _TIME_DECODE.reset(token)
-        cached.cache_clear()
-        cached = None  # A copied context must not repopulate this request's cache.
+        pool.cache_clear()
+        pool = None  # A copied context must not repopulate this request's cache.
 
 
 def _child_reader(repository, ids, *, budget_only=False, observed=None):
@@ -164,7 +166,8 @@ def _child_reader(repository, ids, *, budget_only=False, observed=None):
             if observed is not None:
                 options["observed"] = observed
             if (decode := _TIME_DECODE.get()) and getattr(many, "__func__", None) is sql.get_many:
-                options["_decode"] = decode
+                slots = 32 if len(ids) <= 32 else 64 if len(ids) <= 64 else 128
+                options["_decode"] = partial(decode, slots=slots)
     rows = many(ids, **options)
     return rows.get if rows is not None else repository.get
 

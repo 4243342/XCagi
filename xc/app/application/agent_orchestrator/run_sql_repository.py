@@ -913,6 +913,18 @@ def _run_schema_tables() -> tuple[Table, ...]:
     )
 
 
+def _sqlite_writer(db, model):
+    """Only reuse the physical SQLite transaction on the same static mapper bind."""
+    if (
+        getattr(db.get_bind, "__func__", None) is Session.get_bind
+        and db.bind is db.get_bind(mapper=model)
+        and db.bind.dialect.name == "sqlite"
+    ):
+        conn = db.connection()
+        if getattr(conn.connection.driver_connection, "in_transaction", False):
+            return conn.get_nested_transaction() or conn.get_transaction()
+
+
 class SQLAlchemyAgentRunRepository:
     def __init__(
         self,
@@ -1003,17 +1015,11 @@ class SQLAlchemyAgentRunRepository:
             lock_subtask_parent(db, run)
             created = self._insert_task_record(db, task_from_run(run))
             if not created:
-                from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+                from app.db.models.agent import AgentRunRecord
 
-                task = (
-                    db.query(AgentTaskRecord)
-                    .filter_by(
-                        tenant_id=tenant_id_of_run(run),
-                        user_id=run.user_id,
-                        task_id=task_id_of_run(run),
-                    )
-                    .one()
-                )
+                task = self._task_query(db, run.user_id, task_id_of_run(run)).filter_by(
+                    tenant_id=tenant_id_of_run(run)
+                ).one()
                 record = db.get(AgentRunRecord, task.active_run_id) if task.active_run_id else None
                 current = self._record_to_run(record) if record is not None else None
                 if current is None:
@@ -1358,6 +1364,7 @@ class SQLAlchemyAgentRunRepository:
                 raise ValueError("original activity evidence changed before SQL commit")
             record = self._lock_run_record(db, run.run_id)
             previous = self._record_to_run(record) if record is not None else None
+        writer = _sqlite_writer(db, AgentRunRecord) if record is not None else None
         if (
             run.status == "waiting_user"
             or previous
@@ -1467,7 +1474,7 @@ class SQLAlchemyAgentRunRepository:
         record.created_at = run.created_at
         record.updated_at = run.updated_at
         # Lock the shared task after the run. Re-read the winner before merging attempts.
-        locked = self._lock_task_record(db, _project_task(run, None, dimensions=phases))
+        locked = self._lock_task_record(db, _project_task(run, None, dimensions=phases), writer=writer)
         existing = self._task_record_to_model(locked)
         self._save_task_record(locked, _project_task(run, existing, dimensions=phases))
 
@@ -1756,7 +1763,9 @@ class SQLAlchemyAgentRunRepository:
                     task.task_id,
                 ):
                     raise ValueError("任务投影与原执行记录身份不一致")
-                existing = self._task_query(db, projection).with_entities(AgentTaskRecord.id)
+                existing = self._task_query(db, projection.user_id, projection.task_id).filter_by(
+                    tenant_id=projection.tenant_id
+                ).with_entities(AgentTaskRecord.id)
                 if existing.one_or_none() is None:
                     # A presentation caller cannot elect an old or ambiguous
                     # run as authority merely because the projection is absent.
@@ -1784,14 +1793,9 @@ class SQLAlchemyAgentRunRepository:
     ) -> AgentTask | None:
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentTaskRecord
-
-            query = db.query(AgentTaskRecord).filter(
-                AgentTaskRecord.user_id == str(user_id or ""),
-                AgentTaskRecord.task_id == str(task_id or ""),
-            )
+            query = self._task_query(db, str(user_id or ""), str(task_id or ""))
             if tenant_id is not None:
-                query = query.filter(AgentTaskRecord.tenant_id == str(tenant_id))
+                query = query.filter_by(tenant_id=str(tenant_id))
             records = query.limit(2).all()
             if len(records) != 1:
                 return None
@@ -1838,10 +1842,7 @@ class SQLAlchemyAgentRunRepository:
         with self._session_scope() as db:
             from app.db.models.agent import AgentTaskRecord
 
-            query = db.query(AgentTaskRecord).filter(
-                AgentTaskRecord.user_id == str(user_id or ""),
-                AgentTaskRecord.task_id == str(task_id or ""),
-            )
+            query = self._task_query(db, str(user_id or ""), str(task_id or ""))
             if tenant_id is None:
                 scopes = query.with_entities(AgentTaskRecord.tenant_id).limit(2).all()
                 if len(scopes) != 1:
@@ -2139,12 +2140,13 @@ class SQLAlchemyAgentRunRepository:
         return cast(CursorResult, db.execute(statement)).rowcount == 1
 
     @staticmethod
-    def _locked_query(query, column):
+    def _locked_query(query, column, *, writer=None):
         # PostgreSQL NO KEY UPDATE holds the original writer lock without writing
         # a redundant row version. SQLite still needs a physical write first.
         if query.session.get_bind().dialect.name == "postgresql":
             return query.with_for_update(key_share=True).populate_existing()
-        query.update({column: column}, synchronize_session=False)
+        if writer is None or writer is not _sqlite_writer(query.session, column.class_):
+            query.update({column: column}, synchronize_session=False)
         return query.populate_existing()
 
     @classmethod
@@ -2155,19 +2157,17 @@ class SQLAlchemyAgentRunRepository:
         return cls._locked_query(query, AgentRunRecord.status).one_or_none()
 
     @staticmethod
-    def _task_query(db, task):
+    def _task_query(db, user_id, task_id):
         from app.db.models.agent import AgentTaskRecord
 
-        return db.query(AgentTaskRecord).filter_by(
-            tenant_id=task.tenant_id, user_id=task.user_id, task_id=task.task_id
-        )
+        return db.query(AgentTaskRecord).filter_by(user_id=user_id, task_id=task_id)
 
     @classmethod
-    def _lock_task_record(cls, db: Session, task: AgentTask, *, create=True):
+    def _lock_task_record(cls, db: Session, task: AgentTask, *, create=True, writer=None):
         from app.db.models.agent import AgentTaskRecord
 
-        query = cls._task_query(db, task)
-        record = cls._locked_query(query, AgentTaskRecord.updated_at).one_or_none()
+        query = cls._task_query(db, task.user_id, task.task_id).filter_by(tenant_id=task.tenant_id)
+        record = cls._locked_query(query, AgentTaskRecord.updated_at, writer=writer).one_or_none()
         if record is not None:
             return record
         if not create:

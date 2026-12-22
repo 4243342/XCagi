@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from dataclasses import fields
+
+from pydantic_core import from_json
 
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict
 from app.application.agent_orchestrator.task_models import (
@@ -36,6 +39,18 @@ def _command_record_to_model(record) -> TaskControlCommand:
     return task_control_from_dict(_record_data(record, _COMMAND_FIELDS))
 
 
+def _decode_payload(payload):
+    """Decode complete SQL text without caching strings across requests."""
+    if type(payload) is str and sys.get_int_max_str_digits() == sys.int_info.default_max_str_digits:
+        try:
+            return from_json(payload, allow_inf_nan=False, cache_strings=False)
+        except ValueError:
+            # Preserve the original decoder for historical NaN, escapes and deep JSON.
+            # It also owns the existing rejection diagnostics for malformed records.
+            return json.loads(payload)
+    return json.loads(payload)
+
+
 def _record_to_run(
     record,
     *,
@@ -50,7 +65,7 @@ def _record_to_run(
     payload = record.payload_json
     identity = record.run_id
     try:
-        data = json.loads(payload)
+        data = _decode_payload(payload)
         if identity and isinstance(data, dict) and data.get("run_id") == identity:
             metadata = data.get("metadata")
             # Queue admission must not coerce a damaged parent binding (e.g.
