@@ -73,6 +73,7 @@ const memoryFiles = ref<File[]>([])
 const memoryBusy = ref(false)
 const memoryError = ref('')
 const memoryNotice = ref('')
+const memoryProgress = ref('')
 const memoryFileInput = ref<HTMLInputElement | null>(null)
 const memoryDragOver = ref(false)
 
@@ -105,42 +106,114 @@ function formatFileSize(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
+const MEMORY_CHUNK_CHARS = 6000
+const MEMORY_MAX_CHUNKS = 12
+const MEMORY_MAX_ENTRIES = 40
+const MEMORY_EXTRACT_SYS =
+  '你是企业 AI 员工的基础记忆整理助手。请把用户提供的这一片段材料整理成该员工的基础记忆条目，每条是员工应当长期记住的事实、规则、话术、FAQ 或禁用项。只输出 JSON 数组，不要输出其它内容，格式：[{"title":"标题","category":"事实|规则|话术|FAQ|禁用项","content":"一条具体、可直接使用的记忆内容"}]。清理重复和噪声，不要编造材料里没有的信息。'
+const MEMORY_MERGE_SYS =
+  '你是企业 AI 员工的基础记忆整理助手。下面是分段从同一批材料中抽取出的候选记忆，请合并重复或语义相同的条目、去掉空泛或重复内容，保留信息最完整的表述。只输出 JSON 数组，不要输出其它内容，格式：[{"title":"标题","category":"事实|规则|话术|FAQ|禁用项","content":"一条具体、可直接使用的记忆内容"}]。不要编造候选里没有的信息。'
+
+function splitMaterial(text: string): string[] {
+  const chunks: string[] = []
+  let current = ''
+  const pushCurrent = () => {
+    const trimmed = current.trim()
+    if (trimmed) chunks.push(trimmed)
+    current = ''
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.length > MEMORY_CHUNK_CHARS ? rawLine.slice(0, MEMORY_CHUNK_CHARS) : rawLine
+    if (current && current.length + line.length + 1 > MEMORY_CHUNK_CHARS) pushCurrent()
+    current = current ? `${current}\n${line}` : line
+  }
+  pushCurrent()
+  return chunks
+}
+
+function memoryDedupeKey(m: { title: string; content: string }): string {
+  return m.content
+    .toLowerCase()
+    .replace(/[\s，。,.；;：:！!？?、"'“”‘’()（）\-—]/g, '')
+    .slice(0, 200)
+}
+
+function dedupeMemories(
+  list: Array<{ title: string; category: string; content: string }>,
+): Array<{ title: string; category: string; content: string }> {
+  const seen = new Map<string, { title: string; category: string; content: string }>()
+  for (const item of list) {
+    const title = String(item.title || '').trim() || '基础记忆'
+    const content = String(item.content || '').trim()
+    if (!content) continue
+    const key = memoryDedupeKey({ title, content })
+    const prev = seen.get(key)
+    if (!prev || content.length > prev.content.length) {
+      seen.set(key, { title, category: String(item.category || '事实').trim() || '事实', content })
+    }
+  }
+  return Array.from(seen.values()).slice(0, MEMORY_MAX_ENTRIES)
+}
+
 async function importMemories() {
   const text = memoryText.value.trim()
   if ((!text && !memoryFiles.value.length) || memoryBusy.value) return
   memoryBusy.value = true
   memoryError.value = ''
   memoryNotice.value = ''
+  memoryProgress.value = '正在读取资料…'
   try {
     const blocks: string[] = []
-    if (text) blocks.push(`用户提供内容：\n${text.slice(0, 12000)}`)
+    if (text) blocks.push(text)
     for (const file of memoryFiles.value) {
       const extracted = (await api.knowledgeExtractText(file)) as { text?: string } | undefined
       const content = String(extracted?.text || '').trim()
-      if (content) blocks.push(`【资料：${file.name}】\n${content.slice(0, 6000)}`)
+      if (content) blocks.push(`【资料：${file.name}】\n${content}`)
     }
     if (!blocks.length) throw new Error('没有读取到有效内容，请检查资料后重试')
     const cfg = (await api.llmResolveChatDefault()) as { provider?: string; model?: string } | undefined
     if (!cfg?.provider || !cfg?.model) {
       throw new Error('未配置可用的大模型，请先在「资金与记录 → 大模型 API」中完成配置')
     }
-    const raw = (await api.llmChat(
-      cfg.provider,
-      cfg.model,
-      [
-        {
-          role: 'system',
-          content:
-            '你是企业 AI 员工的基础记忆整理助手。请把用户提供的材料和对话整理成该员工的基础记忆条目，每条是员工应当长期记住的事实、规则、话术、FAQ 或禁用项。只输出 JSON 数组，不要输出其它内容，格式：[{"title":"标题","category":"事实|规则|话术|FAQ|禁用项","content":"一条具体、可直接使用的记忆内容"}]。清理重复和噪声，不要编造材料里没有的信息。',
-        },
-        { role: 'user', content: blocks.join('\n\n') },
-      ],
-      2000,
-    )) as { content?: unknown } | undefined
-    const parsed = parseMemorySuggestions(String(raw?.content || ''))
-    if (!parsed.length) throw new Error('AI 没有整理出可用的记忆条目，请补充材料后重试')
+    let chunks = splitMaterial(blocks.join('\n\n'))
+    const truncated = chunks.length > MEMORY_MAX_CHUNKS
+    if (truncated) chunks = chunks.slice(0, MEMORY_MAX_CHUNKS)
+    const collected: Array<{ title: string; category: string; content: string }> = []
+    for (let i = 0; i < chunks.length; i += 1) {
+      memoryProgress.value = `正在整理第 ${i + 1}/${chunks.length} 段…`
+      const raw = (await api.llmChat(
+        cfg.provider,
+        cfg.model,
+        [
+          { role: 'system', content: MEMORY_EXTRACT_SYS },
+          { role: 'user', content: chunks[i] },
+        ],
+        2000,
+      )) as { content?: unknown } | undefined
+      collected.push(...parseMemorySuggestions(String(raw?.content || '')))
+    }
+    let merged = dedupeMemories(collected)
+    if (chunks.length > 1 && merged.length > 1) {
+      memoryProgress.value = '正在合并去重…'
+      try {
+        const raw = (await api.llmChat(
+          cfg.provider,
+          cfg.model,
+          [
+            { role: 'system', content: MEMORY_MERGE_SYS },
+            { role: 'user', content: JSON.stringify(merged) },
+          ],
+          2000,
+        )) as { content?: unknown } | undefined
+        const finalList = parseMemorySuggestions(String(raw?.content || ''))
+        if (finalList.length) merged = dedupeMemories(finalList)
+      } catch {
+        // 合并失败时沿用已抽取并去重的结果
+      }
+    }
+    if (!merged.length) throw new Error('AI 没有整理出可用的记忆条目，请补充材料后重试')
     const now = Date.now()
-    const entries: MemoryEntry[] = parsed.map((m, i) => ({
+    const entries: MemoryEntry[] = merged.map((m, i) => ({
       id: `mem-${now.toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       title: m.title,
       category: m.category,
@@ -148,13 +221,16 @@ async function importMemories() {
       enabled: true,
     }))
     emit('add-memories', entries)
-    memoryNotice.value = `已自动整理并开启 ${entries.length} 条基础记忆，切回「试用员工」即可测试效果。`
+    memoryNotice.value = `已自动整理并开启 ${entries.length} 条基础记忆${
+      truncated ? `（内容较长，仅处理前 ${MEMORY_MAX_CHUNKS} 段）` : ''
+    }，切回「试用员工」即可测试效果。`
     memoryText.value = ''
     memoryFiles.value = []
   } catch (e: unknown) {
     memoryError.value = e instanceof Error ? e.message : String(e)
   } finally {
     memoryBusy.value = false
+    memoryProgress.value = ''
   }
 }
 
@@ -474,6 +550,7 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
           >
             {{ memoryBusy ? '整理中…' : '导入并整理记忆' }}
           </button>
+          <span v-if="memoryProgress" class="emp-debug__memory-progress">{{ memoryProgress }}</span>
           <span v-if="memoryError" class="emp-debug__memory-error" role="alert">{{ memoryError }}</span>
           <span v-if="memoryNotice" class="emp-debug__memory-notice">{{ memoryNotice }}</span>
         </div>
@@ -818,6 +895,11 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.emp-debug__memory-progress {
+  font-size: 12px;
+  color: var(--wb-text-secondary, #4b5563);
 }
 
 .emp-debug__memory-error {

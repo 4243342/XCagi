@@ -183,6 +183,37 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.findAll('.emp-debug__file')).toHaveLength(0)
   })
 
+  it('长文本自动分块抽取并合并去重', async () => {
+    const longLine = '退款规则说明。'.repeat(500)
+    const text = `${longLine}\n${longLine}\n${longLine}`
+    llmChat.mockImplementation(async (_provider: string, _model: string, messages: Array<{ content: string }>) => {
+      const sys = String(messages[0]?.content || '')
+      if (sys.includes('合并重复')) {
+        return {
+          content: JSON.stringify([
+            { title: '退款转人工', category: '规则', content: '超过 500 元退款必须转人工。' },
+          ]),
+        }
+      }
+      return {
+        content: JSON.stringify([
+          { title: '退款转人工', category: '规则', content: '超过 500 元退款必须转人工。' },
+          { title: '退款转人工', category: '规则', content: '超过 500 元退款必须转人工。' },
+        ]),
+      }
+    })
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    await wrapper.find('.emp-debug__memory-toggle').trigger('click')
+    await wrapper.find('.emp-debug__memory-text').setValue(text)
+    await wrapper.find('.emp-debug__memory-import').trigger('click')
+    await flushPromises()
+
+    expect(llmChat.mock.calls.length).toBeGreaterThanOrEqual(2)
+    const emitted = wrapper.emitted('add-memories')?.[0]?.[0] as Array<Record<string, unknown>>
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0]?.content).toBe('超过 500 元退款必须转人工。')
+  })
+
   it('返回草稿按钮触发 back 事件', async () => {
     const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
     await wrapper.find('.emp-debug__back').trigger('click')
