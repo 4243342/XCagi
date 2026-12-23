@@ -149,6 +149,24 @@ def test_directory_zip_excludes_bench_report(tmp_path):
     assert "asset-pack/bench_report.json" not in names
 
 
+def test_directory_zip_is_deterministic_across_mtime(tmp_path):
+    import os
+    import time
+
+    from modstore_server.employee_asset_pipeline import build_employee_pack_zip_from_dir
+
+    pack = tmp_path / "stable-pack"
+    (pack / "backend" / "employees").mkdir(parents=True)
+    (pack / "manifest.json").write_text(json.dumps({"id": "stable-pack"}), encoding="utf-8")
+    (pack / "backend" / "employees" / "run.py").write_text("x = 1\n", encoding="utf-8")
+
+    first = build_employee_pack_zip_from_dir("stable-pack", pack)
+    os.utime(pack / "manifest.json", (time.time() + 120, time.time() + 120))
+    second = build_employee_pack_zip_from_dir("stable-pack", pack)
+
+    assert first == second
+
+
 @pytest.mark.xfail(strict=False, reason="employee_asset_pipeline pre-existing failures in CI")
 def test_attendance_prompt_generates_requested_pack_shape(tmp_path):
     from openpyxl import Workbook
