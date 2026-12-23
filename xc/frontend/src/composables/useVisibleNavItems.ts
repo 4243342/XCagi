@@ -31,6 +31,7 @@ import { mergeSidebarMenuItems, type ResolvedSidebarMenuItem } from '@/utils/mer
 import { pinSidebarMenuItemsTop } from '@/utils/pinSidebarMenuItemsTop'
 import { buildRoleMenuProfile, canShowCoreMenuKey } from '@/utils/roleMenuProfile'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
+import { isMarketHostMode } from '@/utils/marketHost'
 import {
   ADMIN_OPERATOR_AUX_MENU_ITEMS,
   ADMIN_OPERATOR_MENU_ITEMS,
@@ -53,6 +54,7 @@ export type { ResolvedSidebarMenuItem } from '@/utils/mergeSidebarMenuItems'
 
 const isSandboxMode = () => new URLSearchParams(window.location.search).has('sandbox')
 const isPlatformShellMode = () => isPlatformShellModeEnabled()
+const MARKET_HOST_HIDDEN_MOD_RE = /直播|live[-_ ]?studio|x-live|考勤|attendance|taiyangniao/i
 
 /**
  * 依赖引用相等的同步 memo：deps 数组每一项都与上次严格 ===（引用相等）时直接返回上次结果。
@@ -291,9 +293,18 @@ export function useVisibleNavItems() {
     memoModItemsResolved([modMenuItems.value, roleMenuProfile.value, accountProfileStore.isAdminAccount, industryId.value], () => {
       // The platform console has its own host navigation; no customer Mod may contribute a menu.
       if (isAdminConsoleSpa()) return []
+      const marketHost = isMarketHostMode()
       const industryKeys = new Set<string>(resolveIndustryNavigationProfile(industryId.value).businessMenuKeys)
       return modMenuItems.value
         .filter((item) => {
+          if (
+            marketHost &&
+            MARKET_HOST_HIDDEN_MOD_RE.test(
+              `${String(item.modId || '')} ${String(item.key || '')} ${String(item.name || '')} ${String(item.path || '')}`,
+            )
+          ) {
+            return false
+          }
           if (String(accountProfileStore.userRole || '').startsWith('tenant:')) return false
           const navKey = normalizeModSidebarNavKey(String(item.key || ''))
           if (shouldHideAttendanceModSidebarMenu(navKey)) return false

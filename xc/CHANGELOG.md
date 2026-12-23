@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端宿主侧栏不再显示直播和考勤模块入口，仅保留 AI 市场、AI 员工制作、模块制作三个模块。
 - 修复高级编辑器微调打开后加载失败/空白：草稿 manifest 同时写入 localStorage 作为新标签页兜底，WorkbenchShell 读取后缓存本次草稿 prefill，避免重复 loadTarget 时丢失草稿转去请求未保存员工包。
 - 修复市场端「去高级编辑器微调」空白页：在宿主路由注册 `/workbench/shell/:target/:id?`（`workbench-shell`，加载 `WorkbenchShell`），并给 `/workbench/home` 补 `workbench-home` 路由名。
 - 修复 iPhone Safari 生成 AI 员工出现「Load failed」：员工生成改为后台任务 + `employee_draft_jobs` 持久化事件，SSE 断开不中止；新增 GET `/api/workbench/employee-ai/draft/jobs/{job_id}` 进度接口，前端自动按 job_id 续接进度/回放事件，重进页面自动恢复，并在生成期间启用 Wake Lock 保持亮屏。
