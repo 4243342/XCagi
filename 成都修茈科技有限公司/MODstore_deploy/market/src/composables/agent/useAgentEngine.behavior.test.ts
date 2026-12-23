@@ -626,6 +626,66 @@ describe('小 C 多步操作', () => {
     expect(useAgentStore().mode).toBe('idle')
   })
 
+  it('企业小C展示 AI 员工已完成回执与结果正文', async () => {
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
+      text: '【AI 员工「智能会计」已处理】\n已生成凭证草稿',
+      capability_receipts: [{
+        name: 'delegate_employee',
+        result: {
+          request_id: 'employee-butler:' + request_id + ':0',
+          success: true,
+          execution_state: 'completed',
+          employee_id: 'xc-smart-accountant',
+          employee_name: '智能会计',
+          reply_text: '已生成凭证草稿',
+        },
+      }],
+    }))
+    await useAgentEngine().handleInput('帮我生成凭证')
+    expect(latestReply()).toContain('已生成凭证草稿')
+    expect(latestReply()).not.toContain('勿重复提交')
+    expect(useAgentStore().mode).toBe('idle')
+  })
+
+  it('企业小C仅接受匹配轮次的员工回执并拦截未确认结果', async () => {
+    mocks.agentButlerChat.mockResolvedValueOnce({
+      text: '模型预测员工已完成',
+      capability_receipts: [{
+        name: 'delegate_employee',
+        result: {
+          request_id: 'employee-butler:old:0',
+          success: true,
+          execution_state: 'completed',
+          employee_id: 'xc-smart-accountant',
+          employee_name: '智能会计',
+        },
+      }],
+    })
+    await useAgentEngine().handleInput('帮我生成凭证')
+    expect(latestReply()).not.toContain('模型预测')
+    expect(latestReply()).toContain('勿重复提交')
+    expect(useAgentStore().mode).toBe('error')
+
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
+      text: '模型预测',
+      capability_receipts: [{
+        name: 'delegate_employee',
+        result: {
+          request_id: 'employee-butler:' + request_id + ':0',
+          success: false,
+          execution_state: 'unknown',
+          requires_reconciliation: true,
+          employee_id: 'xc-smart-accountant',
+          employee_name: '智能会计',
+        },
+      }],
+    }))
+    await useAgentEngine().handleInput('帮我生成凭证')
+    expect(latestReply()).toContain('结果待核对')
+    expect(latestReply()).toContain('勿重复提交')
+    expect(useAgentStore().mode).toBe('error')
+  })
+
   it('仅宿主回执拒绝错轮任务和审批编号', async () => {
     mocks.agentButlerChat.mockResolvedValueOnce({
       text: '旧任务 old-task',

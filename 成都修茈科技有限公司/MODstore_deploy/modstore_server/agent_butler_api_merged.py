@@ -373,6 +373,8 @@ async def butler_daily_digest_artifacts(
 async def _butler_tools_with_capabilities(
     user: _facade().User | None,
     messages: list[Any] | None = None,
+    *,
+    db: _facade().Session | None = None,
 ) -> _facade().List[_facade().Dict[str, _facade().Any]]:
     tools = _facade()._butler_tools_for_user(user, messages)
     if (
@@ -384,6 +386,12 @@ async def _butler_tools_with_capabilities(
         from modstore_server.xiaoc_admin_context import capability_tools_for_user
 
         return tools + await capability_tools_for_user(user)
+    if tools and user is not None and getattr(user, "deleted_at", None) is None:
+        from modstore_server.xiaoc_employee_delegate import employee_delegate_tools_for_user
+
+        employee_tools = await employee_delegate_tools_for_user(user, db)
+        if employee_tools:
+            return tools + employee_tools
     return tools
 
 
@@ -549,8 +557,14 @@ async def _partition_with_capabilities(
         CAPABILITY_TOOL_OPERATIONS,
         admin_capability_receipt,
     )
+    from modstore_server.xiaoc_employee_delegate import (
+        EMPLOYEE_TOOL_NAME,
+        employee_delegate_receipt,
+        format_employee_receipt_brief,
+    )
 
-    if getattr(user, "is_admin", False) is True and tool_calls:
+    is_admin = getattr(user, "is_admin", False) is True
+    if is_admin and tool_calls:
         from modstore_server.xiaoc_life_store import read_state
 
         state = read_state()
@@ -558,9 +572,42 @@ async def _partition_with_capabilities(
             return _facade()._partition_butler_tool_calls(tool_calls, user=user, db=db)
     page_calls: _facade().List[_facade().Dict[str, _facade().Any]] = []
     briefs: _facade().List[str] = []
+    delegated = 0
     for index, tc in enumerate(tool_calls or []):
         name = str((tc or {}).get("name") or "").strip()
-        if name in CAPABILITY_TOOL_OPERATIONS:
+        if name == EMPLOYEE_TOOL_NAME:
+            if is_admin:
+                result = {
+                    "request_id": f"employee-butler:{request_id or 'local'}:{index}",
+                    "success": False,
+                    "execution_state": "rejected",
+                    "employee_id": "",
+                    "employee_name": "",
+                    "message": "当前账号不支持企业 AI 员工委派。",
+                }
+            elif delegated:
+                result = {
+                    "request_id": f"employee-butler:{request_id or 'local'}:{index}",
+                    "success": False,
+                    "execution_state": "rejected",
+                    "employee_id": "",
+                    "employee_name": "",
+                    "message": "每轮只执行一个 AI 员工任务，请分轮发送。",
+                }
+            else:
+                result = await employee_delegate_receipt(
+                    user, db, name, tc.get("args"), request_id=request_id, index=index
+                )
+                delegated += 1
+            briefs.append(format_employee_receipt_brief(result))
+            if receipts is not None:
+                receipts.append({"tool_call_id": tc.get("id", ""), "name": name, "result": result})
+            if result.get("success") is not True:
+                if page_calls or index + 1 < len(tool_calls):
+                    briefs.append("本轮剩余操作未执行，请先核对原任务状态。")
+                page_calls.clear()
+                break
+        elif name in CAPABILITY_TOOL_OPERATIONS:
             result = await admin_capability_receipt(
                 user, name, tc.get("args"), request_id=request_id, index=index
             )
@@ -648,6 +695,12 @@ def _build_messages(
     system_content = xiaoc_system_prompt(mode="admin") + admin_life_context(user)
     if admin_context and user is not None and getattr(user, "is_admin", False) is True:
         system_content += f"\n\n{admin_context}"
+    if user is not None and getattr(user, "is_admin", False) is not True:
+        from modstore_server.xiaoc_employee_delegate import employee_delegate_context
+
+        employee_context = employee_delegate_context(user, db)
+        if employee_context:
+            system_content += f"\n\n{employee_context}"
     if user is not None:
         vb = format_visitor_block(resolve_user_identity(user, db=db, source="butler"))
         if vb:
@@ -1722,7 +1775,9 @@ async def _butler_reply(request, body: ButlerChatDTO, db, user, *, analysis_only
 
         tool_resp = None
         tools_schema = (
-            [] if analysis_only else await _butler_tools_with_capabilities(user, body.messages)
+            []
+            if analysis_only
+            else await _butler_tools_with_capabilities(user, body.messages, db=db)
         )
         if tools_schema and provider in _api.OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
             try:
@@ -1792,7 +1847,8 @@ async def _butler_reply(request, body: ButlerChatDTO, db, user, *, analysis_only
         )
         tool_calls = page_tool_calls
         if any(
-            receipt["name"] == "execute_capability" and receipt["result"].get("success") is not True
+            receipt["name"] in {"execute_capability", "delegate_employee"}
+            and receipt["result"].get("success") is not True
             for receipt in capability_receipts
         ):
             # The model drafted its text before any tool results existed.
@@ -1844,9 +1900,11 @@ async def butler_chat_stream(
     db: _facade().Session = _facade().Depends(_facade().get_db),
     user: _facade().User = _facade().Depends(_facade()._get_current_user),
 ):
-    """SSE 流式 Butler 对话（管理员工具路径降级为一次非流式完成后再 SSE）。"""
+    """SSE 流式 Butler 对话（管理员/企业员工委派工具路径降级为一次非流式完成后再 SSE）。"""
     _api = _facade()
-    if bool(getattr(user, "is_admin", False)):
+    from modstore_server.xiaoc_employee_delegate import enterprise_delegate_eligible
+
+    if bool(getattr(user, "is_admin", False)) or enterprise_delegate_eligible(user):
         result = await _api.butler_chat(request, body, db=db, user=user)
 
         async def admin_event_stream():

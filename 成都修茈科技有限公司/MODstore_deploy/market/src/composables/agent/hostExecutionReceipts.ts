@@ -27,25 +27,50 @@ function incompleteStatus(result: Record<string, unknown>) {
   return unknown
 }
 
+function employeeLabel(result: Record<string, unknown>) {
+  const raw = typeof result.employee_name === 'string' ? result.employee_name : ''
+  const name = raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 40)
+  return name ? '「' + name + '」' : ''
+}
+
 // The host numbers calls before separating page actions and read-only queries.
 // Only show identifiers from matching receipts, never the model's draft.
 export function hostExecutionReceipts(raw: unknown, requestId: string) {
   const lines: string[] = []
   if (raw === undefined) return { lines, blocked: false }
   if (!Array.isArray(raw)) return { lines, blocked: true }
-  const prefix = 'admin-butler:' + requestId + ':'
   const seen = new Set<string>()
   for (const entry of raw) {
     if (!record(entry) || typeof entry.name !== 'string' || !entry.name.trim()) return { lines, blocked: true }
     if (entry.name === 'discover_capabilities' || entry.name === 'read_enterprise_state') continue
-    if (entry.name !== 'execute_capability') return { lines, blocked: true }
+    const delegate = entry.name === 'delegate_employee'
+    if (entry.name !== 'execute_capability' && !delegate) return { lines, blocked: true }
     const result = entry.result
     if (!record(result)) return { lines, blocked: true }
+    const prefix = (delegate ? 'employee-butler:' : 'admin-butler:') + requestId + ':'
     const id = result.request_id
     if (typeof id !== 'string' || !id.startsWith(prefix) || !/^(0|[1-9]\d*)$/.test(id.slice(prefix.length)) || seen.has(id)) {
       return { lines, blocked: true }
     }
     seen.add(id)
+    if (delegate) {
+      if (result.success === false && result.execution_state === 'rejected') {
+        lines.push('未执行，请求 ' + id)
+        continue
+      }
+      const employee = employeeLabel(result)
+      if (result.success !== true || result.execution_state !== 'completed' || result.pending_approval
+        || result.requires_confirmation || result.requires_reconciliation || result.reconciliation_required) {
+        if (result.success === false && result.execution_state !== 'completed') {
+          const status = incompleteStatus(result)
+          lines.push(status.label + '，请求 ' + id)
+          return { lines, blocked: true, status }
+        }
+        return { lines, blocked: true }
+      }
+      lines.push('AI 员工' + employee + '已处理请求 ' + id)
+      continue
+    }
     const taskId = identifier(result.task_id)
     const task = taskId ? '，任务 ' + taskId : ''
     if (result.success !== true || result.execution_state !== 'completed' || result.pending_approval
