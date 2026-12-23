@@ -216,6 +216,10 @@ class EmployeePublishRequest(BaseModel):
     release_channel: str = Field("stable", max_length=32)
 
 
+class EmployeeBenchAutoFixBody(BaseModel):
+    employee_id: str = Field(..., max_length=128)
+
+
 class EmployeeSyncTestRequest(BaseModel):
     employee_id: str = Field(..., description="员工包 ID（同 pack_id）")
     fhd_base_url: Optional[str] = Field(
@@ -224,6 +228,10 @@ class EmployeeSyncTestRequest(BaseModel):
     )
     provider: Optional[str] = Field(None)
     model: Optional[str] = Field(None)
+    fixed_tasks: Optional[List[Dict[str, Any]]] = Field(
+        None,
+        description="复用固定测试任务分组 [{level, tasks:[{id, task_desc}]}]，用于优化前后同题对比",
+    )
     price: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2)
     industry: str = Field("通用", max_length=64)
     per_dimension_ids: Optional[Dict[str, str]] = Field(

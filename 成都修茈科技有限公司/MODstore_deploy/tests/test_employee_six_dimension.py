@@ -191,3 +191,54 @@ def test_report_includes_overall_grade(tmp_path: Path):
     assert report.get("overall_grade") in ("S", "A", "B", "P", "C", "D", "F", "G")
     assert report.get("overall_grade_label")
     assert report["dimensions"]["pack_compliance"].get("grade")
+
+
+def test_pass_rule_requires_every_dim_60_and_consistent_critical_flag():
+    from modstore_server.employee_six_dimension_report import (
+        SIX_DIMENSION_KEYS,
+        dim_entry,
+        finalize_dimension_report,
+    )
+
+    dims = {k: dim_entry(k, 85, ["ok"]) for k in SIX_DIMENSION_KEYS}
+    dims["code_robustness"] = dim_entry("code_robustness", 55, ["弱"])
+    report = finalize_dimension_report(dims, "pack_only", scoring_source="deterministic")
+    assert report["overall_score"] >= 70
+    assert report["passed"] is False
+    assert report["critical_failed"] is False
+    assert report["overall_grade"] != "G"
+
+    dims2 = {k: dim_entry(k, 75, ["ok"]) for k in SIX_DIMENSION_KEYS}
+    ok_report = finalize_dimension_report(dims2, "pack_only")
+    assert ok_report["passed"] is True and ok_report["pass_thresholds"]["each_dimension"] == 60.0
+
+
+def test_evidence_ceilings_prevent_llm_inflated_pass():
+    from modstore_server.employee_six_dimension_llm import _apply_evidence_ceilings
+    from modstore_server.employee_six_dimension_report import (
+        SIX_DIMENSION_KEYS,
+        dim_entry,
+        finalize_dimension_report,
+    )
+
+    dims = {k: dim_entry(k, 90, ["looks fine"]) for k in SIX_DIMENSION_KEYS}
+    inflated = finalize_dimension_report(dims, "pack_only", scoring_source="llm")
+    assert inflated["passed"] is True
+    capped = _apply_evidence_ceilings(
+        inflated,
+        bench_summary={"tasks_total": 15, "tasks_ok": 0},
+        validate_errors=["manifest hard error"],
+        mod_sandbox={"ok": False, "checks": [{"id": "python_compile", "ok": False}]},
+    )
+    assert capped["dimensions"]["executability"]["score"] <= 40
+    assert capped["dimensions"]["pack_compliance"]["score"] <= 59
+    assert capped["dimensions"]["code_robustness"]["score"] <= 59
+    assert capped["passed"] is False
+
+
+def test_check_ok_supports_sandbox_aliases():
+    from modstore_server.employee_six_dimension import _check_ok
+
+    checks = [{"id": "manifest_validation", "ok": True}, {"id": "consistency_check", "ok": False}]
+    assert _check_ok(checks, "manifest") is True
+    assert _check_ok(checks, "employee_pack_consistency") is False

@@ -53,9 +53,16 @@ def build_six_dimension_report_from_llm_dimensions(
     return _finalize_dimension_report(dims, pipeline_label, scoring_source="llm")
 
 
+_CHECK_ALIASES = {
+    "manifest": ("manifest", "manifest_validation"),
+    "employee_pack_consistency": ("employee_pack_consistency", "consistency_check"),
+}
+
+
 def _check_ok(mod_checks: List[Dict[str, Any]], check_id: str) -> Optional[bool]:
+    aliases = _CHECK_ALIASES.get(check_id, (check_id,))
     for c in mod_checks:
-        if str(c.get("id") or "") == check_id:
+        if str(c.get("id") or "") in aliases:
             return bool(c.get("ok"))
     return None
 
@@ -382,7 +389,11 @@ def compute_six_dimension_report(
 
     wf = workflow_sandbox if isinstance(workflow_sandbox, dict) else {}
     wf_ok = bool(wf.get("ok"))
-    wf_skipped = bool(wf.get("skipped"))
+    wf_skipped = (
+        bool(wf.get("skipped"))
+        if isinstance(workflow_sandbox, dict)
+        else (employee_target or "pack_only") != "pack_plus_workflow"
+    )
 
     dims: Dict[str, Dict[str, Any]] = {}
     dims["requirement_clarity"] = _dim_entry(

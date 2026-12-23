@@ -179,7 +179,7 @@ const hasReport = computed(() => Boolean(props.report?.dimensions))
         </div>
 
         <ul v-if="compact" class="wb-six-dim-chips" aria-label="六维等级">
-          <li v-for="s in scores" :key="'chip-' + s.key" class="wb-six-dim-chip" :class="{ 'wb-six-dim-chip--low': s.score < 50 }">
+          <li v-for="s in scores" :key="'chip-' + s.key" class="wb-six-dim-chip" :class="{ 'wb-six-dim-chip--low': s.score < 60 }">
             <span class="wb-six-dim-chip-label">{{ s.label }}</span>
             <span class="wb-six-dim-chip-grade" :class="gradeBadgeClass(s.grade)">{{ s.grade || '-' }}</span>
             <span class="wb-six-dim-chip-score">{{ s.score }}</span>
@@ -187,7 +187,7 @@ const hasReport = computed(() => Boolean(props.report?.dimensions))
         </ul>
 
         <ul class="wb-six-dim-list" :class="{ 'wb-six-dim-list--compact': compact }">
-          <li v-for="s in scores" :key="s.key" class="wb-six-dim-item" :class="{ 'wb-six-dim-item--low': s.score < 50 }">
+          <li v-for="s in scores" :key="s.key" class="wb-six-dim-item" :class="{ 'wb-six-dim-item--low': s.score < 60 }">
             <div class="wb-six-dim-item-head">
               <span class="wb-six-dim-item-label">{{ s.label }}</span>
               <span class="wb-six-dim-item-meta">
@@ -213,7 +213,7 @@ const hasReport = computed(() => Boolean(props.report?.dimensions))
       </div>
 
       <footer v-if="!compact || !passed" class="wb-six-dim-panel-foot">
-        <p v-if="!passed" class="wb-six-dim-warn">未达通过线（综合 ≥70、各维 ≥50、关键维 ≥60）。</p>
+        <p v-if="!passed" class="wb-six-dim-warn">未达通过线（综合 ≥70、各维 ≥60）。</p>
         <p v-else-if="!compact" class="wb-six-dim-ok">六维评估达标。</p>
         <details v-if="!compact && showGradeScale && gradeScale" class="wb-six-dim-scale">
           <summary>等级说明</summary>

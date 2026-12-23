@@ -21,10 +21,18 @@ logger = logging.getLogger(__name__)
 
 HEX_QUALITY_ASSESSOR_ID = "hex-quality-assessor"
 
-_LLM_SYSTEM = """你是 MODstore 六维质检员工。根据被测员工包材料，输出六维 JSON 评分（0–100）。
+_LLM_SYSTEM = """你是 MODstore 六维质检员工。根据被测员工包材料与实测证据，输出六维 JSON 评分（0–100）。
 
 六维键名（必须全部出现）：
 requirement_clarity, pack_compliance, code_robustness, executability, workflow_connectivity, domain_delivery
+
+评分锚点：60 分表示该维度达到基本可用线；40–59 表示存在明显缺陷不可用；80 分以上必须有充分证据支撑。
+评分纪律（必须遵守）：
+1. 依据 manifest_excerpt 中的 system_prompt（员工工作说明）与 bench_summary 中真实任务输出（output_preview）评价；工作说明变长、排版变花哨本身不加分。
+2. executability（可执行性）必须参考实测执行成功率 tasks_ok/tasks_total：成功率低于 50% 时该维不得超过 50 分，全部失败时不得超过 40 分；实测输出敷衍、答非所问或编造结果时给 60 分以下。
+3. pack_compliance、code_robustness 依据 validate_errors 与 mod_checks_summary 的真实校验结果评价，存在校验失败时给 60 分以下；代码本身未改动时不得因措辞变化大幅上调 code_robustness。
+4. workflow_connectivity 若说明是 pack_only（未设计独立画布流程）按任务执行链路的顺畅度与步骤衔接评价；不要凭空声称存在未绑定的工作流。
+5. reasons 每条一句话指出具体证据或具体缺陷，禁止空话套话。
 
 仅输出一个 JSON 对象：
 {"dimensions":{"requirement_clarity":{"score":0,"reasons":["…"]},…},"summary":"…","recommend_release":false}
@@ -106,14 +114,32 @@ def _manifest_excerpt(pack_dir: Path, limit: int = 3500) -> Dict[str, Any]:
     if not isinstance(mf, dict):
         return {"error": "invalid manifest"}
     ident = mf.get("identity") if isinstance(mf.get("identity"), dict) else {}
+    v2 = mf.get("employee_config_v2") if isinstance(mf.get("employee_config_v2"), dict) else {}
+    v2_actions = v2.get("actions") if isinstance(v2.get("actions"), dict) else {}
     actions = mf.get("actions") if isinstance(mf.get("actions"), dict) else {}
-    handlers = actions.get("handlers") or actions.get("actions", {}).get("handlers")
+    handlers = v2_actions.get("handlers") or actions.get("handlers")
+    cog = v2.get("cognition") if isinstance(v2.get("cognition"), dict) else {}
+    agent = cog.get("agent") if isinstance(cog.get("agent"), dict) else {}
+    wf_names = [
+        str(w.get("name") or w.get("title") or w.get("workflow_id") or "")[:80]
+        for w in (mf.get("workflow_employees") or [])[:5]
+        if isinstance(w, dict)
+    ]
+    backend_py: List[str] = []
+    backend_dir = pack_dir / "backend"
+    if backend_dir.is_dir():
+        for py in sorted(backend_dir.rglob("*.py"))[:12]:
+            if "__pycache__" not in py.parts:
+                backend_py.append(py.relative_to(pack_dir).as_posix())
     return {
         "id": str(mf.get("id") or ident.get("id") or "").strip(),
         "name": str(mf.get("name") or ident.get("name") or "").strip()[:200],
         "description": str(mf.get("description") or ident.get("description") or "").strip()[:800],
         "artifact": str(mf.get("artifact") or "").strip(),
         "handlers": handlers if isinstance(handlers, list) else [],
+        "system_prompt": str(agent.get("system_prompt") or "")[:4500],
+        "workflow_names": wf_names,
+        "backend_py_files": backend_py,
         "capabilities_count": (
             len(mf.get("capabilities") or []) if isinstance(mf.get("capabilities"), list) else 0
         ),
@@ -188,7 +214,7 @@ async def _call_platform_llm_direct(
             {"role": "system", "content": _LLM_SYSTEM},
             {"role": "user", "content": user_msg},
         ],
-        max_tokens=4000,
+        max_tokens=6000,
     )
     if not result.get("ok"):
         return None, str(result.get("error") or "platform LLM failed")
@@ -312,9 +338,67 @@ async def enrich_six_dimension_report_with_llm(
         pipeline_label=pipeline_label,
         baseline_report=baseline_report,
     )
+    report = _apply_evidence_ceilings(
+        report,
+        bench_summary=bench_summary,
+        validate_errors=validate_errors,
+        mod_sandbox=mod_sandbox,
+    )
     report["llm_summary"] = parsed.get("summary") or ""
     report["recommend_release"] = parsed.get("recommend_release")
     report["scoring_source"] = "llm"
     meta["scoring_source"] = "llm"
     meta["recommend_release"] = parsed.get("recommend_release")
     return report, meta
+
+
+def _apply_evidence_ceilings(
+    report: Dict[str, Any],
+    *,
+    bench_summary: Optional[Dict[str, Any]],
+    validate_errors: Optional[List[str]],
+    mod_sandbox: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """用确定性证据给关键维封顶，防止评委话术把不达标员工“抬分通过”。"""
+    from modstore_server.employee_six_dimension_report import (
+        finalize_dimension_report,
+    )
+
+    dims = report.get("dimensions") if isinstance(report.get("dimensions"), dict) else {}
+    caps: List[Tuple[str, int, str]] = []
+    if validate_errors:
+        caps.append(("pack_compliance", 59, "存在包体 validate 硬错误"))
+    py_check = next(
+        (
+            c
+            for c in (mod_sandbox or {}).get("checks", [])
+            if isinstance(c, dict) and str(c.get("id")) == "python_compile"
+        ),
+        None,
+    )
+    if py_check is not None and not py_check.get("ok"):
+        caps.append(("code_robustness", 59, "Python 编译校验未通过"))
+    total = int((bench_summary or {}).get("tasks_total") or 0)
+    ok_count = int((bench_summary or {}).get("tasks_ok") or 0)
+    if total > 0:
+        if ok_count == 0:
+            caps.append(("executability", 40, "实测任务全部失败"))
+        elif ok_count / total < 0.5:
+            caps.append(("executability", 50, f"实测任务成功率仅 {ok_count}/{total}"))
+    cap_map = {}
+    for key, cap, why in caps:
+        cap_map[key] = min(cap_map.get(key, 100), cap)
+        if key in dims and int(dims[key].get("score", 0)) > cap:
+            reasons = list(dims[key].get("reasons") or [])
+            reasons.insert(0, f"证据护栏：{why}，该维封顶 {cap} 分")
+            dims[key]["reasons"] = reasons[:6]
+            dims[key]["score"] = cap
+    if not cap_map:
+        return report
+    finalized = finalize_dimension_report(
+        dims,
+        str(report.get("pipeline_label") or ""),
+        scoring_source="llm",
+    )
+    finalized["llm_summary"] = report.get("llm_summary") or ""
+    return finalized

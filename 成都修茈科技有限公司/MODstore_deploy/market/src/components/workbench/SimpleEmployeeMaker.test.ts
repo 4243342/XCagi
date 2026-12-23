@@ -10,6 +10,7 @@ const bindKnowledge = vi.fn()
 const syncTest = vi.fn()
 const pushHost = vi.fn()
 const exportZip = vi.fn()
+const autoFix = vi.fn()
 const resolveChatDefault = vi.fn()
 const llmChat = vi.fn()
 const draftHistory = vi.fn()
@@ -31,6 +32,7 @@ vi.mock('../../api', () => ({
     employeeSyncTest: (...args: unknown[]) => syncTest(...args),
     employeePushHost: (...args: unknown[]) => pushHost(...args),
     employeeExportZip: (...args: unknown[]) => exportZip(...args),
+    employeeBenchAutoFix: (...args: unknown[]) => autoFix(...args),
     employeeBenchReport: vi.fn().mockResolvedValue({ ok: true, bench: null }),
     employeeBenchOptimize: vi.fn().mockResolvedValue({
       ok: true,
@@ -510,5 +512,62 @@ describe('SimpleEmployeeMaker', () => {
     )
     expect(wrapper.find('.maker-bench__local').text()).toContain('已下载')
     clickSpy.mockRestore()
+  })
+
+  it('runs one-click optimize loop reusing the same fixed tasks and real re-benchmark', async () => {
+    storeState.phase = 'done'
+    const makeSix = (weak: boolean) => ({
+      overall_score: weak ? 66 : 76,
+      overall_grade: weak ? 'F' : 'P',
+      passed: !weak,
+      dimensions: {
+        requirement_clarity: { label: '需求理解', score: 72 },
+        pack_compliance: { label: '包体合规', score: 80 },
+        code_robustness: { label: '代码健壮', score: 70 },
+        executability: { label: '可执行性', score: 72 },
+        workflow_connectivity: { label: '流程贯通', score: weak ? 45 : 74 },
+        domain_delivery: { label: '领域交付', score: 72 },
+      },
+    })
+    let benchCalls = 0
+    syncTest.mockImplementation(async () => {
+      benchCalls += 1
+      return {
+        ok: true,
+        stage: 'synced',
+        pkg_id: 'emp-test',
+        version: '1.0.0',
+        bench: {
+          passed: benchCalls > 1,
+          overall_score: benchCalls === 1 ? 66 : 78,
+          six_dimension: makeSix(benchCalls === 1),
+          tasks_result: [{ level: 1, task_id: '1-1', task_desc: '原始考题甲', ok: benchCalls > 1, score: 88 }],
+        },
+        fhd_install: { skipped: true, reason: '未配置宿主地址' },
+      }
+    })
+    autoFix.mockResolvedValueOnce({
+      ok: true,
+      version: '1.0.1',
+      change_summary: '补充了执行步骤与澄清规则',
+    })
+
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('.maker-tab')[3].trigger('click')
+    await wrapper.find('.maker-bench__auto').trigger('click')
+    await flushPromises()
+
+    expect(autoFix).toHaveBeenCalledTimes(1)
+    expect(autoFix).toHaveBeenCalledWith('emp-test')
+    expect(benchCalls).toBe(2)
+    expect(syncTest.mock.calls[1]?.[4]).toEqual([
+      { level: 1, tasks: [{ id: '1-1', task_desc: '原始考题甲' }] },
+    ])
+    expect(wrapper.find('.maker-bench__autofix').text()).toContain('已达通关标准')
+    expect(wrapper.find('.maker-bench__autofix').text()).toContain('第 1 轮')
   })
 })

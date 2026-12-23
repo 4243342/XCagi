@@ -66,7 +66,13 @@ export const workbenchEmployee = {
       }),
       timeoutMs: 180_000,
     }),
-  employeeSyncTest: (employeeId: string, fhdBaseUrl?: string, provider?: string, model?: string) =>
+  employeeBenchAutoFix: (employeeId: string) =>
+    req('/api/workbench/employee-bench-auto-fix', {
+      method: 'POST',
+      body: JSON.stringify({ employee_id: employeeId }),
+      timeoutMs: 300_000,
+    }),
+  employeeSyncTest: (employeeId: string, fhdBaseUrl?: string, provider?: string, model?: string, fixedTasks?: Array<Record<string, unknown>>) =>
     req('/api/workbench/employee-sync-test', {
       method: 'POST',
       body: JSON.stringify({
@@ -74,6 +80,7 @@ export const workbenchEmployee = {
         fhd_base_url: fhdBaseUrl || null,
         provider: provider || null,
         model: model || null,
+        ...(fixedTasks && fixedTasks.length ? { fixed_tasks: fixedTasks } : {}),
       }),
       timeoutMs: 600_000,
     }),

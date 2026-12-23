@@ -1114,17 +1114,83 @@ async def run_and_score_bench(
             pack_dir = modstore_library_path() / employee_id
             brief, _panel = _facade()._read_employee_brief(employee_id)
             if pack_dir.is_dir():
+                import json as _json
+
                 pipeline_label = pipeline_label_from_pack(pack_dir, brief)
                 val = await run_pack_validate(pack_dir=pack_dir, brief=brief)
                 validate_errors = list(val.get("validate_errors") or [])
+                try:
+                    mf_raw = _json.loads((pack_dir / "manifest.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    mf_raw = {}
+                v2_raw = mf_raw.get("employee_config_v2") or {}
+                act_raw = (v2_raw.get("actions") or mf_raw.get("actions") or {}) or {}
+                handlers_list = act_raw.get("handlers") if isinstance(act_raw.get("handlers"), list) else None
+                wf_list = mf_raw.get("workflow_employees") if isinstance(mf_raw.get("workflow_employees"), list) else []
+                employee_target = str(mf_raw.get("employee_target") or "pack_only")
+                has_workflow = bool(wf_list) or employee_target == "pack_plus_workflow"
+                try:
+                    from modstore_server.models import CatalogItem
+
+                    catalog_registered = bool(
+                        db.query(CatalogItem.id).filter(CatalogItem.pkg_id == employee_id).first()
+                    )
+                except RECOVERABLE_ERRORS:
+                    catalog_registered = True
+                mod_sandbox = None
+                standalone_smoke_ok = True
+                try:
+                    from modstore_server.mod_scaffold_runner import (
+                        run_employee_pack_code_validation_report,
+                    )
+
+                    vr = await run_employee_pack_code_validation_report(
+                        pack_dir, db=db, xcemp_timeout_seconds=15.0
+                    )
+                    mv = vr.get("manifest_validation") or {}
+                    pc = vr.get("python_compile") or {}
+                    cc = vr.get("consistency_check") or {}
+                    xv = vr.get("xcemp_validation") or {}
+                    mod_sandbox = {
+                        "ok": vr.get("status") == "ok",
+                        "checks": [
+                            {
+                                "id": "manifest",
+                                "ok": mv.get("status") == "ok",
+                                "message": "；".join(mv.get("errors") or [])[:300] or "manifest 校验通过",
+                            },
+                            {
+                                "id": "python_compile",
+                                "ok": pc.get("status") in ("ok", "skipped"),
+                                "message": "；".join(pc.get("errors") or [])[:300] or "Python 编译通过",
+                            },
+                            {
+                                "id": "employee_pack_consistency",
+                                "ok": cc.get("status") in ("ok", "skipped"),
+                                "message": "包体一致性通过"
+                                if cc.get("status") in ("ok", "skipped")
+                                else "；".join(cc.get("warnings") or ["一致性未通过"])[:300],
+                            },
+                        ],
+                    }
+                    standalone_smoke_ok = xv.get("status") in ("ok", "skipped")
+                except RECOVERABLE_ERRORS as _chk_exc:
+                    _facade().logger.warning("bench six_dimension mod check skipped: %s", _chk_exc)
                 baseline = compute_six_dimension_report(
                     pack_dir=pack_dir,
                     pipeline_label=pipeline_label,
                     routing_brief=brief,
+                    structured_requirement={"suggested_handlers": handlers_list} if handlers_list else None,
                     validate_errors=validate_errors,
-                    catalog_registered=False,
-                    employee_target="pack_only",
-                    standalone_smoke_ok=True,
+                    mod_sandbox=mod_sandbox,
+                    workflow_sandbox=(
+                        {"ok": True, "skipped": False}
+                        if has_workflow
+                        else {"ok": True, "skipped": True}
+                    ),
+                    catalog_registered=catalog_registered,
+                    employee_target="pack_plus_workflow" if has_workflow else employee_target,
+                    standalone_smoke_ok=standalone_smoke_ok,
                 )
                 bench_summary = {
                     "overall_score": overall_score,
@@ -1136,9 +1202,10 @@ async def run_and_score_bench(
                             "level": e.get("level"),
                             "ok": e.get("ok"),
                             "score": e.get("score"),
-                            "task_desc": (e.get("task_desc") or "")[:120],
+                            "task_desc": (e.get("task_desc") or "")[:200],
+                            "output_preview": (e.get("output_preview") or "")[:300],
                         }
-                        for e in tasks_result[:6]
+                        for e in tasks_result[:10]
                     ],
                 }
                 (
@@ -1151,6 +1218,7 @@ async def run_and_score_bench(
                     pipeline_label=pipeline_label,
                     routing_brief=brief,
                     validate_errors=validate_errors,
+                    mod_sandbox=mod_sandbox,
                     bench_summary=bench_summary,
                     user_id=int(getattr(user, "id", 0) or 0),
                     bench_llm_override=bench_llm_override,

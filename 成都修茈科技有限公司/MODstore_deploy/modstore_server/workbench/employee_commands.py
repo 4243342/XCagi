@@ -24,6 +24,7 @@ from modstore_server.workbench.catalog import (
     store_employee_archive,
 )
 from modstore_server.workbench.schemas import (
+    EmployeeBenchAutoFixBody,
     EmployeeBenchRequest,
     EmployeePublishRequest,
     EmployeeSyncTestRequest,
@@ -316,6 +317,169 @@ async def employee_bench_optimize(
     }
 
 
+def _normalize_fixed_tasks(raw: object) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for group in raw[:10]:
+        if not isinstance(group, dict):
+            continue
+        try:
+            level = int(group.get("level") or 0)
+        except (TypeError, ValueError):
+            continue
+        if level < 1 or level > 5:
+            continue
+        tasks = []
+        for item in (group.get("tasks") or [])[:6]:
+            if not isinstance(item, dict):
+                continue
+            desc = str(item.get("task_desc") or "").strip()[:2000]
+            if desc:
+                tasks.append({"id": str(item.get("id") or f"{level}-{len(tasks)+1}")[:80], "task_desc": desc})
+        if tasks:
+            out.append({"level": level, "tasks": tasks})
+    out.sort(key=lambda g: g["level"])
+    return out
+
+
+async def employee_bench_auto_fix(
+    body: EmployeeBenchAutoFixBody,
+    user: User = Depends(_get_current_user),
+    *,
+    ports: EmployeeCommandPorts,
+):
+    """一键优化中的一轮“模型修复”：只改配置/工作说明，不改分数，分数由后续真实重测产生。"""
+    from modstore_server.services.llm import (
+        chat_dispatch_via_platform_only,
+        resolve_platform_bench_llm,
+    )
+
+    eid = (body.employee_id or "").strip()
+    if not eid:
+        raise HTTPException(400, "employee_id 不能为空")
+    pack_dir = ports.library() / eid
+    mf_path = pack_dir / "manifest.json"
+    if not mf_path.is_file():
+        raise HTTPException(404, f"员工包不存在: {eid}")
+    record_path = _bench_record_path(ports, eid)
+    if not record_path.is_file():
+        raise HTTPException(400, "请先运行一次基准测试，再使用一键优化")
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(500, f"基准测试记录读取失败: {exc}") from exc
+    report = (record.get("bench") or {}) if isinstance(record, dict) else {}
+    six = report.get("six_dimension") if isinstance(report.get("six_dimension"), dict) else {}
+    dims = six.get("dimensions") if isinstance(six.get("dimensions"), dict) else {}
+    if not dims:
+        raise HTTPException(400, "最近一次基准测试没有六维报告，请先重跑基准测试")
+    prev_scores = {k: (dims[k] or {}).get("score") for k in dims if isinstance(dims.get(k), dict)}
+    weak_dims = [
+        {"key": k, "label": (v or {}).get("label") or k, "score": (v or {}).get("score"), "reasons": ((v or {}).get("reasons") or [])[:4]}
+        for k, v in dims.items()
+        if isinstance(v, dict) and int(v.get("score") or 0) < 60
+    ]
+    failed_tasks = [
+        {"level": t.get("level"), "task_desc": str(t.get("task_desc") or "")[:120], "score": t.get("score"), "output_excerpt": str(t.get("output_preview") or "")[:180]}
+        for t in (report.get("tasks_result") or [])
+        if isinstance(t, dict) and (not t.get("ok") or float(t.get("score") or 0) < 60)
+    ][:6]
+
+    raw_mf = json.loads(mf_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_mf, dict):
+        raise HTTPException(500, "manifest.json 结构异常")
+    v2 = _as_dict(raw_mf.get("employee_config_v2"))
+    cog = _as_dict(v2.get("cognition"))
+    agent = _as_dict(cog.get("agent"))
+    current_prompt = str(agent.get("system_prompt") or "").strip()
+    actions_v2 = _as_dict(v2.get("actions"))
+    agent_action = _as_dict(actions_v2.get("agent"))
+    ws = _as_dict(agent_action.get("workspace"))
+    has_project_root_req = bool(ws.get("requires_project_root"))
+
+    prov, mdl = resolve_platform_bench_llm()
+    if not prov or not mdl:
+        raise HTTPException(503, "平台 LLM 未配置")
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是资深 AI 员工教练，负责修复员工在真实评测中暴露的能力短板。"
+                "只输出一个 JSON 对象（不要 markdown 围栏）："
+                '{"system_prompt":"完整的优化后 system prompt","disable_project_root_requirement":true,'
+                '"change_summary":"一句话说明本次改了什么"}'
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"员工：{raw_mf.get('name') or eid}\n简介：{str(raw_mf.get('description') or '')[:600]}\n"
+                f"当前 system prompt：\n{current_prompt}\n\n"
+                f"六维通关标准：各维 ≥60 且总分 ≥70。当前未达标维度：{json.dumps(weak_dims, ensure_ascii=False)}\n"
+                f"实测失败或低分任务样例（仅供分析问题类型）：{json.dumps(failed_tasks, ensure_ascii=False)}\n"
+                f"当前是否强制要求外部 project_root：{has_project_root_req}\n\n"
+                "修复要求：\n"
+                "1. 针对未达标维度的缺陷补足通用工作方法：输入澄清与复述、分步骤执行计划、可核验的证据引用、交付结构模板、失败重试与降级边界。\n"
+                "2. 严禁把测试题原文、测试题答案或评分规则写进 system prompt，严禁要求员工虚构执行结果或自报高分；prompt 要简洁可执行，不要无意义堆砌篇幅。\n"
+                "3. 若任务大量因缺少 project_root 失败，或员工并非专门分析某外部代码库，请将 disable_project_root_requirement 设为 true；确需外部项目才能完成的专用员工则设 false。\n"
+                "4. 保留员工原有职责身份与合理边界，只输出完整 JSON。"
+            ),
+        },
+    ]
+    data: dict | None = None
+    for attempt, budget in enumerate((6000, 8000)):
+        msgs = messages
+        if attempt:
+            msgs = [*messages, {"role": "user", "content": "上次 JSON 未完整闭合，请压缩说明，直接输出完整闭合 JSON。"}]
+        res = await chat_dispatch_via_platform_only(prov, mdl, msgs, max_tokens=budget)
+        if not res.get("ok"):
+            raise HTTPException(502, f"AI 优化调用失败：{res.get('error') or '模型调用失败'}")
+        data = _extract_json_object(str(res.get("content") or "").strip())
+        if isinstance(data, dict) and str(data.get("system_prompt") or "").strip():
+            break
+        _LOG.warning("bench auto fix invalid JSON employee=%s attempt=%s finish=%s", eid, attempt, res.get("finish_reason"))
+        data = None
+    if not isinstance(data, dict):
+        raise HTTPException(502, "AI 修复未返回合法 JSON，请重试")
+
+    changes: list[str] = []
+    new_prompt = str(data.get("system_prompt") or "").strip()
+    if new_prompt and new_prompt != current_prompt:
+        agent["system_prompt"] = new_prompt
+        cog["agent"] = agent
+        v2["cognition"] = cog
+        changes.append("重写工作说明 system_prompt")
+    need_drop_root = bool(data.get("disable_project_root_requirement")) or any(
+        "需要项目根目录" in str(t.get("output_excerpt") or "") for t in failed_tasks
+    )
+    if need_drop_root and has_project_root_req and isinstance(actions_v2.get("agent"), dict) and isinstance(actions_v2["agent"].get("workspace"), dict):
+        actions_v2["agent"]["workspace"]["requires_project_root"] = False
+        v2["actions"] = actions_v2
+        changes.append("关闭非必要的强制 project_root 要求")
+    raw_mf["employee_config_v2"] = v2
+    new_version = _bump_patch_version(str(raw_mf.get("version") or "1.0.0"))
+    raw_mf["version"] = new_version
+    identity = _as_dict(raw_mf.get("identity"))
+    if identity.get("version") is not None or identity:
+        identity["version"] = new_version
+        raw_mf["identity"] = identity
+    v2_identity = _as_dict(v2.get("identity"))
+    if v2_identity or identity:
+        v2_identity["version"] = new_version
+        v2["identity"] = v2_identity
+        raw_mf["employee_config_v2"] = v2
+    mf_path.write_text(json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {
+        "ok": True,
+        "employee_id": eid,
+        "version": new_version,
+        "change_summary": str(data.get("change_summary") or "").strip()[:200] or "；".join(changes) or "已更新配置",
+        "changes": changes,
+        "prev_scores": prev_scores,
+    }
+
+
 async def employee_bench_report(
     employee_id: str = "",
     user: User = Depends(_get_current_user),
@@ -496,19 +660,23 @@ async def employee_sync_test(
         )
     sf = ports.database()
     with sf() as db:
-        try:
-            task_list = await generate_bench_tasks(
-                brief or employee_id,
-                panel_summary,
-                db=db,
-                user_id=cast(int, user.id),
-                provider=prov,
-                model=mdl,
-                use_platform_dispatch=True,
-                strict=True,
-            )
-        except RuntimeError as exc:
-            raise HTTPException(502, f"基准任务生成失败（LLM 调用）：{exc}") from exc
+        fixed_groups = _normalize_fixed_tasks(body.fixed_tasks)
+        if fixed_groups:
+            task_list = fixed_groups
+        else:
+            try:
+                task_list = await generate_bench_tasks(
+                    brief or employee_id,
+                    panel_summary,
+                    db=db,
+                    user_id=cast(int, user.id),
+                    provider=prov,
+                    model=mdl,
+                    use_platform_dispatch=True,
+                    strict=True,
+                )
+            except RuntimeError as exc:
+                raise HTTPException(502, f"基准任务生成失败（LLM 调用）：{exc}") from exc
         report = await run_and_score_bench(
             employee_id,
             task_list,
