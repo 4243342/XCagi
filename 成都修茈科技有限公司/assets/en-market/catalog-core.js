@@ -298,17 +298,33 @@
   }
 
   const CERTIFICATIONS = {
-    'xc-smart-accountant': {
-      name: 'AI Junior Accountant Certification',
-      nameZh: 'AI初级会计认证',
-      exam: '2026 Junior Accounting Professional Qualification Exam (both subjects)',
-      results: [
-        { subject: 'Junior Accounting Practice', score: '32 / 35', scaled: '91.4' },
-        { subject: 'Economic Law Basics', score: '33 / 38', scaled: '86.8' }
-      ],
-      passLine: '60',
-      summary: 'Independent answers to both real exam papers; both subjects scored above the 60-point pass reference line. The raw answer sheet is available for verification.'
-    }
+    'xc-smart-accountant': [
+      {
+        name: 'AI Junior Accountant Certification',
+        nameZh: 'AI初级会计认证',
+        exam: '2026 Junior Accounting Professional Qualification Exam (both subjects)',
+        results: [
+          { subject: 'Junior Accounting Practice', score: '32 / 35', scaled: '91.4' },
+          { subject: 'Economic Law Basics', score: '33 / 38', scaled: '86.8' }
+        ],
+        passLine: '60',
+        passScope: 'both subjects',
+        summary: 'Independent answers to both real exam papers; both subjects scored above the 60-point pass reference line. The raw answer sheet is available for verification.'
+      },
+      {
+        name: 'AI Intermediate Accountant Certification',
+        nameZh: 'AI中级会计认证',
+        exam: '2026 Intermediate Accounting Professional Qualification Exam (three subjects)',
+        results: [
+          { subject: 'Intermediate Accounting Practice', score: '46.5 / 69.5', scaled: '66.9' },
+          { subject: 'Financial Management', score: '75 / 85', scaled: '88.2' },
+          { subject: 'Economic Law', score: '67 / 99', scaled: '67.7' }
+        ],
+        passLine: '60',
+        passScope: 'all three subjects',
+        summary: 'Independent answers to all three real exam papers with the built-in accounting knowledge base; all three subjects scored above the 60-point pass reference line. The raw answer sheet is available for verification.'
+      }
+    ]
   };
 
   window.XCAGICatalog = {
