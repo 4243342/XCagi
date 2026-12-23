@@ -134,7 +134,7 @@ describe('SimpleEmployeeMaker', () => {
     expect(wrapper.find('textarea#maker-requirement').exists()).toBe(true)
     expect(wrapper.find('[data-testid="maker-file-input"]').exists()).toBe(true)
     const tabs = wrapper.findAll('.maker-tab')
-    expect(tabs.map((t) => t.text())).toEqual(['需求与文件', '基础记忆', '生成结果', '历史生成'])
+    expect(tabs.map((t) => t.text())).toEqual(['需求与文件', '基础记忆', '生成结果', '基准测试', '历史生成'])
     expect(wrapper.find('.maker-submit').attributes('disabled')).toBeDefined()
   })
 
@@ -170,8 +170,8 @@ describe('SimpleEmployeeMaker', () => {
     const wrapper = mount(SimpleEmployeeMaker)
     await flushPromises()
     const tabs = wrapper.findAll('.maker-tab')
-    expect(tabs[3].text()).toContain('历史生成')
-    await tabs[3].trigger('click')
+    expect(tabs[4].text()).toContain('历史生成')
+    await tabs[4].trigger('click')
     await flushPromises()
     expect(wrapper.find('.maker-history-list').text()).toContain('售后小美')
     expect(wrapper.find('.maker-history-list').text()).toContain('做一个售后客服员工')
@@ -392,6 +392,47 @@ describe('SimpleEmployeeMaker', () => {
     ])
     expect(wrapper.find('.maker-onboard').text()).toContain('记忆 1 条')
     expect(wrapper.find('.maker-onboard').text()).not.toContain('未提供基础记忆或资料')
+  })
+
+  it('基准测试页展示六维报告并支持重试', async () => {
+    storeState.phase = 'done'
+    const sixDim = {
+      overall_score: 82.5,
+      overall_grade: 'B',
+      overall_grade_label: 'B级·良好',
+      passed: true,
+      dimensions: {
+        requirement_clarity: { score: 85, grade: 'A', grade_label: 'A级·优秀', label: '需求理解', reasons: [] },
+        pack_compliance: { score: 90, grade: 'A', grade_label: 'A级·优秀', label: '包体合规', reasons: [] },
+        code_robustness: { score: 80, grade: 'B', grade_label: 'B级·良好', label: '代码健壮', reasons: [] },
+        executability: { score: 80, grade: 'B', grade_label: 'B级·良好', label: '可执行性', reasons: [] },
+        workflow_connectivity: { score: 75, grade: 'P', grade_label: '平级·达标', label: '流程贯通', reasons: [] },
+        domain_delivery: { score: 85, grade: 'A', grade_label: 'A级·优秀', label: '领域交付', reasons: [] },
+      },
+    }
+    syncTest.mockResolvedValue({
+      ok: true,
+      stage: 'synced',
+      pkg_id: 'emp-test',
+      version: '1.0.0',
+      bench: { passed: true, overall_score: 88.5, six_dimension: sixDim },
+      fhd_install: { ok: true },
+    })
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+
+    expect(syncTest).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.maker-onboard__bench-retry').exists()).toBe(true)
+
+    await wrapper.findAll('.maker-tab')[3].trigger('click')
+    expect(wrapper.find('.maker-bench').text()).toContain('总分 82.5')
+
+    await wrapper.find('.maker-bench__run').trigger('click')
+    await flushPromises()
+    expect(syncTest).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.maker-bench').text()).toContain('通过')
   })
 
   it('shows skipped install when host is not configured', async () => {

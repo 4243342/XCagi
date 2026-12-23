@@ -260,8 +260,55 @@
             <span class="maker-onboard__dot" aria-hidden="true" />
             <span class="maker-onboard__label">{{ step.label }}</span>
             <span v-if="step.detail" class="maker-onboard__detail">{{ step.detail }}</span>
+            <template v-if="step.key === 'bench'">
+              <button
+                type="button"
+                class="btn maker-secondary-btn maker-btn-sm maker-onboard__bench-retry"
+                :disabled="benchRunning || !onboardEmployeeId"
+                @click="retryBenchmark"
+              >
+                {{ benchRunning ? '评测中…' : '重试基准测试' }}
+              </button>
+              <button
+                type="button"
+                class="btn maker-secondary-btn maker-btn-sm maker-onboard__bench-view"
+                @click="activeTab = 'bench'"
+              >
+                查看报告
+              </button>
+            </template>
           </li>
         </ol>
+      </div>
+    </div>
+
+    <!-- 基准测试 -->
+    <div v-show="activeTab === 'bench'" class="simple-maker__body">
+      <div class="maker-card maker-card--narrow maker-bench">
+        <div class="maker-card__head maker-card__head--row">
+          <h2 class="maker-card__title">基准测试</h2>
+          <button
+            type="button"
+            class="btn btn-primary maker-bench__run"
+            :disabled="benchRunning || !onboardEmployeeId"
+            @click="retryBenchmark"
+          >
+            {{ benchRunning ? '评测中…' : benchTested ? '重新测试' : '开始基准测试' }}
+          </button>
+        </div>
+        <p v-if="!onboardEmployeeId" class="maker-hint">
+          请先在「员工草稿」保存并发布一次员工，系统会自动执行基准测试。
+        </p>
+        <template v-else>
+          <p class="maker-bench__status">{{ benchStatusText }}</p>
+          <p v-if="benchError" class="maker-error" role="alert">{{ benchError }}</p>
+          <div v-if="benchReport" class="maker-bench__report">
+            <EmployeeSixDimPanel :report="benchReport" title="" :show-grade-scale="true" />
+          </div>
+          <p v-else-if="benchTested && !benchRunning" class="maker-hint">
+            本次基准测试未返回六维评估报告{{ benchLlmError ? `（${benchLlmError}）` : '' }}。
+          </p>
+        </template>
       </div>
     </div>
 
@@ -314,6 +361,8 @@ import { loadPendingEmployeeDraft, useAgentLoop } from '../../composables/useAge
 import { useWorkbenchStore } from '../../stores/workbench'
 import { DIRECT_AND_VISION_ACCEPT, formatDirectFileSize } from '../../utils/directAttachments'
 import EmployeeAiDraftReview from './EmployeeAiDraftReview.vue'
+import EmployeeSixDimPanel from './EmployeeSixDimPanel.vue'
+import type { SixDimensionReport } from '../../types/sixDimension'
 import { buildEmployeeBrief, parseMemorySuggestions } from './simpleEmployeeMakerHelpers'
 import type { MemoryEntry } from './simpleEmployeeMakerHelpers'
 
@@ -378,10 +427,11 @@ const tabs = computed(() => [
   { key: 'requirement' as const, label: '需求与文件' },
   { key: 'memory' as const, label: '基础记忆' },
   { key: 'draft' as const, label: hasDraft.value ? '员工草稿' : '生成结果' },
+  { key: 'bench' as const, label: '基准测试' },
   { key: 'history' as const, label: '历史生成' },
 ])
 
-type MakerTab = 'requirement' | 'memory' | 'draft' | 'history'
+type MakerTab = 'requirement' | 'memory' | 'draft' | 'bench' | 'history'
 const activeTab = ref<MakerTab>('requirement')
 
 // ── 需求与生成 ─────────────────────────────────────────
@@ -670,12 +720,36 @@ const onboardSteps = ref<OnboardStep[]>([])
 const onboardRunning = ref(false)
 const onboardSummary = ref('')
 const onboardEmployeeId = ref('')
+const benchRunning = ref(false)
+const benchTested = ref(false)
+const benchError = ref('')
+const benchLlmError = ref('')
+const benchReport = ref<SixDimensionReport | null>(null)
+
+const benchStatusText = computed(() => {
+  if (benchRunning.value) return '正在执行基准测试（LLM 生成任务 + 执行评分），通常需要几十秒到数分钟…'
+  if (benchError.value) return `基准测试未通过：${benchError.value}`
+  if (benchReport.value) {
+    return `总分 ${benchReport.value.overall_score} · ${benchReport.value.overall_grade_label || benchReport.value.overall_grade || ''}${benchReport.value.passed ? '（通过）' : '（未通过）'}`
+  }
+  if (benchTested.value) return '基准测试已完成，但没有返回六维评估报告。'
+  return '尚未执行基准测试。'
+})
+
+function resetBenchmark() {
+  benchRunning.value = false
+  benchTested.value = false
+  benchError.value = ''
+  benchLlmError.value = ''
+  benchReport.value = null
+}
 
 function resetOnboarding() {
   onboardSteps.value = []
   onboardRunning.value = false
   onboardSummary.value = ''
   onboardEmployeeId.value = ''
+  resetBenchmark()
 }
 
 function patchOnboardStep(key: string, patch: Partial<OnboardStep>) {
@@ -760,54 +834,84 @@ async function runOnboarding(employeeId: string) {
       await bindKnowledgeStep(id)
     }
 
-    patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后保存到草稿库（不上架市场）…' })
-    try {
-      const res = (await api.employeeSyncTest(id, '')) as
-        | {
-            ok?: boolean
-            stage?: string
-            reason?: string
-            pkg_id?: string
-            version?: string
-            bench?: { passed?: boolean; overall_score?: number }
-            fhd_install?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }
-          }
-        | undefined
-      const bench = res?.bench
-      if (res?.ok === false) {
-        patchOnboardStep('bench', { status: 'error', detail: res?.reason || '基准测试未通过' })
-      } else {
-        patchOnboardStep('bench', {
-          status: 'done',
-          detail: `通过${typeof bench?.overall_score === 'number' ? ` · ${bench.overall_score.toFixed(1)} 分` : ''}`,
-        })
-        patchOnboardStep('publish', {
-          status: 'done',
-          detail: res?.version ? `${res?.pkg_id || id} v${res.version}（草稿）` : `${res?.pkg_id || id}（草稿）`,
-        })
-        const install = res?.fhd_install
-        if (install?.skipped) {
-          patchOnboardStep('install', { status: 'skipped', detail: install.reason || '未配置宿主地址' })
-        } else if (install?.ok) {
-          patchOnboardStep('install', { status: 'done', detail: '已安装并激活' })
-        } else {
-          patchOnboardStep('install', {
-            status: 'error',
-            detail: install?.error || '宿主安装失败',
-          })
-        }
-        onboardSummary.value = install?.ok
-          ? '草稿已保存并完成测试（未上架市场）。'
-          : '草稿已保存并通过测试（未上架市场，宿主安装待处理）。'
-      }
-    } catch (e: unknown) {
-      const msg = errTextOf(e)
-      patchOnboardStep('bench', { status: 'error', detail: msg })
-      onboardSummary.value = `自动上岗未完成：${msg}`
-    }
+    await runBenchmarkStep(id)
   } finally {
     onboardRunning.value = false
   }
+}
+
+async function runBenchmarkStep(id: string) {
+  if (!id || benchRunning.value) return
+  benchRunning.value = true
+  benchError.value = ''
+  benchReport.value = null
+  benchLlmError.value = ''
+  patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后保存到草稿库（不上架市场）…' })
+  patchOnboardStep('publish', { status: 'pending', detail: '' })
+  patchOnboardStep('install', { status: 'pending', detail: '' })
+  try {
+    const res = (await api.employeeSyncTest(id, '')) as
+      | {
+          ok?: boolean
+          stage?: string
+          reason?: string
+          pkg_id?: string
+          version?: string
+          bench?: {
+            passed?: boolean
+            overall_score?: number
+            six_dimension?: SixDimensionReport | null
+            six_dimension_llm_meta?: { llm_error?: string } | null
+          }
+          fhd_install?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }
+        }
+      | undefined
+    const bench = res?.bench
+    if (bench?.six_dimension) benchReport.value = bench.six_dimension
+    benchLlmError.value = String(bench?.six_dimension_llm_meta?.llm_error || '')
+    if (res?.ok === false) {
+      benchError.value = res?.reason || '基准测试未通过'
+      patchOnboardStep('bench', { status: 'error', detail: benchError.value })
+    } else {
+      patchOnboardStep('bench', {
+        status: 'done',
+        detail: `通过${typeof bench?.overall_score === 'number' ? ` · ${bench.overall_score.toFixed(1)} 分` : ''}`,
+      })
+      patchOnboardStep('publish', {
+        status: 'done',
+        detail: res?.version ? `${res?.pkg_id || id} v${res.version}（草稿）` : `${res?.pkg_id || id}（草稿）`,
+      })
+      const install = res?.fhd_install
+      if (install?.skipped) {
+        patchOnboardStep('install', { status: 'skipped', detail: install.reason || '未配置宿主地址' })
+      } else if (install?.ok) {
+        patchOnboardStep('install', { status: 'done', detail: '已安装并激活' })
+      } else {
+        patchOnboardStep('install', {
+          status: 'error',
+          detail: install?.error || '宿主安装失败',
+        })
+      }
+      onboardSummary.value = install?.ok
+        ? '草稿已保存并完成测试（未上架市场）。'
+        : '草稿已保存并通过测试（未上架市场，宿主安装待处理）。'
+    }
+    benchTested.value = true
+  } catch (e: unknown) {
+    const msg = errTextOf(e)
+    benchError.value = msg
+    patchOnboardStep('bench', { status: 'error', detail: msg })
+    onboardSummary.value = `自动上岗未完成：${msg}`
+    benchTested.value = true
+  } finally {
+    benchRunning.value = false
+  }
+}
+
+function retryBenchmark() {
+  const id = onboardEmployeeId.value
+  if (!id || benchRunning.value) return
+  void runBenchmarkStep(id)
 }
 
 function onPublished(modId: string) {
@@ -1817,6 +1921,22 @@ async function confirmMemories() {
 .maker-onboard__detail {
   color: var(--maker-text-2);
   word-break: break-word;
+}
+
+.maker-onboard__bench-retry,
+.maker-onboard__bench-view {
+  margin-left: 0.25rem;
+}
+
+.maker-bench__status {
+  margin: 0.55rem 0 0;
+  font-size: 13px;
+  color: var(--maker-text-2);
+  line-height: 1.5;
+}
+
+.maker-bench__report {
+  margin-top: 0.65rem;
 }
 
 .maker-history-list {
