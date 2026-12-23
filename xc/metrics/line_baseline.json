@@ -1,5 +1,5 @@
 {
-  "lines": 3140212,
-  "updated": "2026-12-23",
-  "note": "persist draft prefill across new tab and repeated target loads"
+  "lines": 3143263,
+  "updated": "2026-12-24",
+  "note": "国际版 AI 员工市场首页：新增英语市场交互脚本 932 行（基线同时吸收 main 既有 +2119 行漂移）"
 }
