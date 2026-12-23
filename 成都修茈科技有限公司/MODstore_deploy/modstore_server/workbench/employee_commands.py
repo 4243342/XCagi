@@ -139,6 +139,49 @@ def _bump_patch_version(version: str) -> str:
     return f"{int(parts[0])}.{minor}.{patch}"
 
 
+def _extract_json_object(raw: str) -> dict | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
+    for candidate in [*reversed(fenced), text]:
+        try:
+            obj = json.loads(candidate.strip())
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(text[start : idx + 1])
+                    return obj if isinstance(obj, dict) else None
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
 async def employee_bench_optimize(
     employee_id: str,
     dimension: str,
@@ -214,28 +257,37 @@ async def employee_bench_optimize(
             ),
         },
     ]
-    res = await chat_dispatch_via_platform_only(prov, mdl, messages, max_tokens=2000)
-    if not res.get("ok"):
-        raise HTTPException(502, f"AI 优化失败：{res.get('error') or '模型调用失败'}")
-    raw = str(res.get("content") or "").strip()
-    if raw.startswith("```"):
-        lines = raw.splitlines()
-        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
-            raw = "\n".join(lines[1:-1]).strip()
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        i, j = raw.find("{"), raw.rfind("}")
-        if i < 0 or j <= i:
-            raise HTTPException(502, "AI 没有返回合法 JSON")
-        try:
-            data = json.loads(raw[i : j + 1])
-        except json.JSONDecodeError as exc:
-            raise HTTPException(502, "AI 返回的优化结果不是合法 JSON") from exc
-    improved = str(data.get("improved_prompt") or "").strip() if isinstance(data, dict) else ""
-    if not improved:
-        raise HTTPException(502, "AI 没有返回优化后的 system prompt")
-    explanation = str(data.get("diff_explanation") or "").strip()[:200] if isinstance(data, dict) else ""
+    data: dict | None = None
+    improved = ""
+    for attempt, budget in enumerate((6000, 8000)):
+        req_messages = messages
+        if attempt:
+            req_messages = [
+                *messages,
+                {
+                    "role": "user",
+                    "content": (
+                        "上次输出未形成完整 JSON（可能推理过长导致 token 截断）。"
+                        "请压缩推理与说明篇幅，直接输出一个完整闭合的 JSON 对象，"
+                        "确保 improved_prompt 与 diff_explanation 字段完整。"
+                    ),
+                },
+            ]
+        res = await chat_dispatch_via_platform_only(prov, mdl, req_messages, max_tokens=budget)
+        if not res.get("ok"):
+            raise HTTPException(502, f"AI 优化失败：{res.get('error') or '模型调用失败'}")
+        raw = str(res.get("content") or "").strip()
+        data = _extract_json_object(raw)
+        improved = str(data.get("improved_prompt") or "").strip() if isinstance(data, dict) else ""
+        if improved:
+            break
+        _LOG.warning(
+            "bench optimize invalid JSON employee=%s attempt=%s finish=%s chars=%d preview=%r",
+            eid, attempt, res.get("finish_reason"), len(raw), raw[:200],
+        )
+    if not improved or not isinstance(data, dict):
+        raise HTTPException(502, "AI 没有返回合法 JSON（模型输出不完整或被截断，请重试）")
+    explanation = str(data.get("diff_explanation") or "").strip()[:200]
     agent["system_prompt"] = improved
     cog["agent"] = agent
     v2["cognition"] = cog
