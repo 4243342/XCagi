@@ -168,6 +168,23 @@ describe('EmployeeDebugChat', () => {
       enabled: true,
     })
     expect(wrapper.text()).toContain('已自动整理并开启 1 条基础记忆')
+    expect(wrapper.text()).toContain('[规则] 退款转人工：超过 500 元退款必须转人工。')
+  })
+
+  it('记忆加载面板展示已开启的记忆条目', async () => {
+    const wrapper = mount(EmployeeDebugChat, {
+      props: {
+        draft: makeDraft(),
+        memories: [
+          { title: '退款转人工', category: '规则', content: '超过 500 元退款必须转人工。', enabled: true },
+          { title: '已关闭记忆', category: '事实', content: '不应展示', enabled: false },
+        ],
+      },
+    })
+    await wrapper.find('.emp-debug__memory-toggle').trigger('click')
+    expect(wrapper.text()).toContain('已开启记忆（1）')
+    expect(wrapper.find('.emp-debug__mem-saved-item').text()).toContain('退款转人工')
+    expect(wrapper.text()).not.toContain('不应展示')
   })
 
   it('记忆加载文件上传渲染文件列表并支持移除', async () => {

@@ -4,7 +4,7 @@
  * - 试用员工：用户以客户视角提问，模型按员工当前工作说明与基础记忆回答，查看效果。
  * - 让 AI 修改：用户用自然语言提修改意见，AI 重写员工工作说明并回显改动说明。
  */
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import MessageBody from '../MessageBody.vue'
 import { api } from '../../../api'
 import { authJsonHeaders } from './employeeDraftReviewHelpers'
@@ -74,6 +74,10 @@ const memoryBusy = ref(false)
 const memoryError = ref('')
 const memoryNotice = ref('')
 const memoryProgress = ref('')
+
+const enabledMemories = computed(() =>
+  (props.memories || []).filter((m) => m.enabled !== false && String(m.content || '').trim()),
+)
 const memoryFileInput = ref<HTMLInputElement | null>(null)
 const memoryDragOver = ref(false)
 
@@ -224,6 +228,13 @@ async function importMemories() {
     memoryNotice.value = `已自动整理并开启 ${entries.length} 条基础记忆${
       truncated ? `（内容较长，仅处理前 ${MEMORY_MAX_CHUNKS} 段）` : ''
     }，切回「试用员工」即可测试效果。`
+    appendMessage({
+      role: 'system',
+      mode: mode.value,
+      content: `已整理并开启 ${entries.length} 条基础记忆：\n${entries
+        .map((m, i) => `${i + 1}. [${m.category}] ${m.title}：${m.content}`)
+        .join('\n')}`,
+    })
     memoryText.value = ''
     memoryFiles.value = []
   } catch (e: unknown) {
@@ -541,6 +552,16 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
             </button>
           </li>
         </ul>
+        <div v-if="enabledMemories.length" class="emp-debug__mem-saved">
+          <div class="emp-debug__mem-saved-title">已开启记忆（{{ enabledMemories.length }}）</div>
+          <ul class="emp-debug__mem-saved-list">
+            <li v-for="(m, i) in enabledMemories" :key="i" class="emp-debug__mem-saved-item">
+              <span class="emp-debug__mem-saved-cat">{{ m.category || '事实' }}</span>
+              <strong class="emp-debug__mem-saved-name">{{ m.title || '基础记忆' }}</strong>
+              <span class="emp-debug__mem-saved-content">{{ m.content }}</span>
+            </li>
+          </ul>
+        </div>
         <div class="emp-debug__memory-actions">
           <button
             type="button"
@@ -890,6 +911,61 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
   color: #ffffff;
 }
 
+.emp-debug__mem-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--wb-surface-elevated, #ffffff);
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
+}
+
+.emp-debug__mem-saved-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__mem-saved-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.emp-debug__mem-saved-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wb-text-secondary, #4b5563);
+}
+
+.emp-debug__mem-saved-cat {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
+  color: var(--wb-accent-primary, #4f46e5);
+}
+
+.emp-debug__mem-saved-name {
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__mem-saved-content {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+
 .emp-debug__memory-actions {
   display: flex;
   align-items: center;
@@ -960,13 +1036,16 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
 
 .emp-debug__system {
   align-self: center;
-  font-size: 11px;
-  color: var(--wb-text-muted, #6b7280);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--wb-text-secondary, #4b5563);
   background: rgba(0, 0, 0, 0.05);
-  padding: 3px 10px;
-  border-radius: 999px;
-  max-width: 90%;
-  text-align: center;
+  padding: 8px 12px;
+  border-radius: 10px;
+  max-width: 92%;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .emp-debug__row {
