@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useAdminDbData } from './admin-database/useAdminDbData'
 import { useModEditor } from './admin-database/useModEditor'
-import type { AdminUserRow, RefundAdminRow, UserFilterMode } from './admin-database/adminDatabaseHelpers'
+import type { AdminUserRow, CatalogRow, RefundAdminRow, UserFilterMode } from './admin-database/adminDatabaseHelpers'
 import { errMsg, formatTime } from './admin-database/adminDatabaseHelpers'
 
 const router = useRouter()
@@ -49,6 +49,63 @@ async function toggleEnterprise(row: AdminUserRow, enable: boolean) {
     await loadDatabase()
   } catch (e) {
     flash(`${verb}失败: ${errMsg(e)}`, false)
+  }
+}
+
+type CatalogFilterMode = 'all' | 'pending' | 'approved' | 'delisted'
+const catalogFilter = ref<CatalogFilterMode>('all')
+const pendingCatalogCount = computed(() => dbCatalog.value.filter((i) => i.compliance_status === 'under_review').length)
+const filteredCatalog = computed(() => {
+  if (catalogFilter.value === 'pending') {
+    return dbCatalog.value.filter((i) => i.compliance_status === 'under_review')
+  }
+  if (catalogFilter.value === 'approved') {
+    return dbCatalog.value.filter((i) => i.compliance_status === 'approved' || i.is_public)
+  }
+  if (catalogFilter.value === 'delisted') {
+    return dbCatalog.value.filter((i) => i.compliance_status === 'delisted' || i.compliance_status === 'restricted')
+  }
+  return dbCatalog.value
+})
+
+function setCatalogFilter(mode: CatalogFilterMode) {
+  catalogFilter.value = mode
+}
+
+function catalogStatusLabel(item: CatalogRow) {
+  const status = String(item.compliance_status || '').toLowerCase()
+  if (status === 'under_review') return '审核中'
+  if (status === 'approved' || item.is_public) return '已上架'
+  if (status === 'delisted') return '已下架'
+  if (status === 'restricted') return '已限制'
+  if (status === 'draft') return '草稿'
+  return status || (item.is_public ? '已上架' : '未上架')
+}
+
+function catalogStatusClass(item: CatalogRow) {
+  const status = String(item.compliance_status || '').toLowerCase()
+  if (status === 'delisted' || status === 'restricted') return 'badge-user'
+  if (status === 'approved' && item.is_public) return 'badge-enterprise'
+  return 'badge-admin'
+}
+
+async function reviewCatalogItem(row: CatalogRow, action: 'approve' | 'delist' | 'restore') {
+  const label = row.name || row.pkg_id || String(row.id)
+  const verb = action === 'approve' ? '通过上架' : action === 'restore' ? '恢复上架' : '下架'
+  let note = ''
+  if (action === 'delist') {
+    const input = window.prompt(`确认下架「${label}」？可填写原因：`, '')
+    if (input === null) return
+    note = input
+  } else if (!window.confirm(`确认${verb}「${label}」？`)) {
+    return
+  }
+  try {
+    await api.adminReviewCatalog(Number(row.id), action, note)
+    flash(`「${label}」已${verb}`)
+    await loadDatabase()
+  } catch (e) {
+    flash(`审核失败: ${errMsg(e)}`, false)
   }
 }
 
@@ -255,24 +312,71 @@ onMounted(async () => {
         <!-- Catalog -->
         <div class="db-section">
           <h3 class="db-title">📦 商品目录</h3>
-          <p class="db-count">共 {{ dbCatalog.length }} 个商品</p>
+          <div class="user-filter-bar">
+            <span class="user-filter-label">筛选</span>
+            <button
+              type="button"
+              :class="['filter-chip', catalogFilter === 'all' ? 'filter-chip--active' : '']"
+              @click="setCatalogFilter('all')"
+            >全部</button>
+            <button
+              type="button"
+              :class="['filter-chip', catalogFilter === 'pending' ? 'filter-chip--active' : '']"
+              @click="setCatalogFilter('pending')"
+            >待审核 {{ pendingCatalogCount }}</button>
+            <button
+              type="button"
+              :class="['filter-chip', catalogFilter === 'approved' ? 'filter-chip--active' : '']"
+              @click="setCatalogFilter('approved')"
+            >已上架</button>
+            <button
+              type="button"
+              :class="['filter-chip', catalogFilter === 'delisted' ? 'filter-chip--active' : '']"
+              @click="setCatalogFilter('delisted')"
+            >已下架/限制</button>
+          </div>
+          <p class="db-count">
+            共 {{ dbCatalog.length }} 个商品 · 待审核 {{ pendingCatalogCount }} 个
+            <template v-if="catalogFilter !== 'all'"> · 当前筛选 {{ filteredCatalog.length }} 个</template>
+          </p>
           <table class="db-table">
             <thead>
-              <tr><th>ID</th><th>名称</th><th>包ID</th><th>版本</th><th>价格</th><th>下载量</th><th>创建时间</th></tr>
+              <tr><th>ID</th><th>名称</th><th>包ID</th><th>版本</th><th>价格</th><th>状态</th><th>作者</th><th>创建时间</th><th>操作</th></tr>
             </thead>
             <tbody>
-              <tr v-for="item in dbCatalog" :key="item.id">
+              <tr v-for="item in filteredCatalog" :key="item.id">
                 <td>{{ item.id }}</td>
                 <td class="name">{{ item.name }}</td>
                 <td class="pkg">{{ item.pkg_id }}</td>
                 <td>{{ item.version }}</td>
                 <td :class="['price', item.price <= 0 ? 'free' : 'paid']">{{ item.price <= 0 ? '免费' : '¥' + item.price.toFixed(2) }}</td>
-                <td>{{ item.downloads || 0 }}</td>
+                <td><span :class="['badge', catalogStatusClass(item)]">{{ catalogStatusLabel(item) }}</span></td>
+                <td>{{ item.author_name || '—' }}</td>
                 <td class="time">{{ formatTime(item.created_at) }}</td>
+                <td class="action-cell">
+                  <button
+                    v-if="item.compliance_status === 'under_review'"
+                    type="button"
+                    class="btn-mini btn-approve"
+                    @click="reviewCatalogItem(item, 'approve')"
+                  >通过审核</button>
+                  <button
+                    v-if="item.compliance_status === 'delisted' || item.compliance_status === 'restricted'"
+                    type="button"
+                    class="btn-mini btn-approve"
+                    @click="reviewCatalogItem(item, 'restore')"
+                  >恢复上架</button>
+                  <button
+                    v-if="item.is_public || item.compliance_status === 'under_review'"
+                    type="button"
+                    class="btn-mini btn-reject"
+                    @click="reviewCatalogItem(item, 'delist')"
+                  >下架</button>
+                </td>
               </tr>
             </tbody>
           </table>
-          <p v-if="dbCatalog.length === 0" class="db-empty">暂无商品</p>
+          <p v-if="filteredCatalog.length === 0" class="db-empty">暂无商品</p>
         </div>
 
         <!-- Transactions -->

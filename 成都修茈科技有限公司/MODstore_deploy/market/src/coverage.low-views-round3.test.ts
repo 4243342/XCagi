@@ -27,6 +27,7 @@ const apiMock = vi.hoisted(() => ({
   adminListUsers: vi.fn(),
   adminListWallets: vi.fn(),
   adminListCatalog: vi.fn(),
+  adminReviewCatalog: vi.fn(),
   adminListTransactions: vi.fn(),
   refundsAdminReview: vi.fn(),
 }))
@@ -283,10 +284,15 @@ beforeEach(() => {
         version: '1',
         price: 0,
         downloads: 3,
+        artifact: 'employee_pack',
+        is_public: false,
+        compliance_status: 'under_review',
+        author_name: 'alice',
         created_at: '2026-01-02T03:04:05Z',
       },
     ],
   })
+  apiMock.adminReviewCatalog.mockResolvedValue({})
   apiMock.adminListTransactions.mockResolvedValue({
     items: [
       {
@@ -594,6 +600,24 @@ describe('low coverage admin views, round 3', () => {
     ;(window.prompt as UnsafeTestValue).mockReturnValueOnce('ok')
     await vm.reviewRefund({ id: 9 }, 'reject')
     expect(apiMock.refundsAdminReview).toHaveBeenCalledWith(9, 'reject', 'ok')
+
+    expect(vm.catalogStatusLabel(vm.dbCatalog[0])).toBe('审核中')
+    expect(vm.catalogStatusClass(vm.dbCatalog[0])).toBe('badge-admin')
+    vm.setCatalogFilter('pending')
+    expect(vm.filteredCatalog).toHaveLength(1)
+    vm.setCatalogFilter('approved')
+    expect(vm.filteredCatalog).toHaveLength(0)
+    vm.setCatalogFilter('delisted')
+    expect(vm.filteredCatalog).toHaveLength(0)
+    vm.setCatalogFilter('all')
+    ;(window.prompt as UnsafeTestValue).mockReturnValueOnce(null)
+    await vm.reviewCatalogItem(vm.dbCatalog[0], 'delist')
+    expect(apiMock.adminReviewCatalog).not.toHaveBeenCalled()
+    ;(window.prompt as UnsafeTestValue).mockReturnValueOnce('违规')
+    await vm.reviewCatalogItem(vm.dbCatalog[0], 'delist')
+    expect(apiMock.adminReviewCatalog).toHaveBeenCalledWith(1, 'delist', '违规')
+    await vm.reviewCatalogItem(vm.dbCatalog[0], 'approve')
+    expect(apiMock.adminReviewCatalog).toHaveBeenCalledWith(1, 'approve', '')
   })
 
   it('covers admin database partial load and action error branches', async () => {
@@ -623,6 +647,10 @@ describe('low coverage admin views, round 3', () => {
     apiMock.refundsAdminReview.mockRejectedValueOnce(new Error('refund failed'))
     await vm.reviewRefund({ id: 9 }, 'approve')
     expect(vm.message).toContain('refund failed')
+
+    apiMock.adminReviewCatalog.mockRejectedValueOnce(new Error('catalog failed'))
+    await vm.reviewCatalogItem(vm.dbCatalog[0], 'approve')
+    expect(vm.message).toContain('catalog failed')
   })
 
   it('covers admin database login redirect branch', async () => {
