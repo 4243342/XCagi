@@ -35,10 +35,12 @@
     'ecommerce-after-sales-agent': 'E-commerce After-Sales Agent',
     'enterprise-knowledge-qa': 'Enterprise Knowledge QA',
     'autonomy-gap-analyst': 'Autonomy Gap Analyst',
+    'xc-smart-accountant': 'XC Smart Accountant',
     'xcagi-host-foundation-employee': 'XCAGI Host Foundation'
   };
 
   const EN_SUMMARIES = {
+    'xc-smart-accountant': 'AI accountant for SMBs and bookkeeping teams: recognizes invoices and bank statements, drafts journal entries, reconciles accounts, supports month-end close, financial statements, and tax-filing preparation with human review.',
     'ecommerce-after-sales-agent': 'Answers order-tracking and seven-day return questions automatically, and hands refund, compensation, or upset-customer cases to a person.',
     'xcagi-host-foundation-employee': 'Pre-installed host foundation that provisions bridge Mods for chat, ERP, approvals, and customer service.',
     'enterprise-knowledge-qa': 'Answers questions using your company knowledge base.',
@@ -173,6 +175,7 @@
   }
 
   function categoryFor(pkgId) {
+    if (pkgId === 'xc-smart-accountant') return 'finance';
     if (['ecommerce-after-sales-agent', 'enterprise-knowledge-qa', 'complaint-rootcause'].includes(pkgId)) return 'customer';
     if (/^(ppt|excel|csv|pdf|word)-/.test(pkgId) || ['archive-clerk', 'policy-reviser', 'meeting-minutes-writer', 'training-material-writer', 'management-review-writer'].includes(pkgId)) return 'office';
     if (['alert-summarizer', 'api-log-analyst', 'report-automator', 'data-quality-inspector', 'iiot-onboarding', 'erp-reconciler', 'mes-data-validator', 'data-dictionary', 'metric-dictionary', 'autonomy-gap-analyst'].includes(pkgId)) return 'it';
