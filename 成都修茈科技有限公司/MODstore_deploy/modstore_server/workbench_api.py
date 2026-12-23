@@ -115,6 +115,7 @@ from modstore_server.workbench.schemas import EmployeeAiDraftBody as EmployeeAiD
 from modstore_server.workbench.schemas import (
     EmployeeAiRefinePromptBody as EmployeeAiRefinePromptBody,
 )
+from modstore_server.workbench.schemas import EmployeeBenchAutoFixBody as EmployeeBenchAutoFixBody
 from modstore_server.workbench.schemas import EmployeeBenchRequest as EmployeeBenchRequest
 from modstore_server.workbench.schemas import EmployeeExportBody as EmployeeExportBody
 from modstore_server.workbench.schemas import EmployeePublishRequest as EmployeePublishRequest
@@ -701,6 +702,14 @@ async def employee_bench_optimize(
     return await employee_commands.employee_bench_optimize(
         employee_id, dimension, user, ports=_command_ports()
     )
+
+
+@router.post("/employee-bench-auto-fix", summary="一键优化中的一轮模型修复（只改配置与说明，不改分数）")
+async def employee_bench_auto_fix(
+    body: EmployeeBenchAutoFixBody,
+    user: User = Depends(_get_current_user),
+):
+    return await employee_commands.employee_bench_auto_fix(body, user, ports=_command_ports())
 
 
 @router.post("/employee-publish", summary="员工包上架到商店目录")

@@ -419,3 +419,74 @@ async def test_employee_push_host_saves_draft_and_pushes(tmp_path, monkeypatch):
             ports=ports,
         )
     assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_bench_auto_fix_changes_config_without_touching_scores(tmp_path, monkeypatch):
+    lib = tmp_path / "library"
+    pack = lib / "emp-autofix"
+    pack.mkdir(parents=True)
+    manifest = {
+        "id": "emp-autofix",
+        "version": "1.0.9",
+        "name": "顾问",
+        "employee_config_v2": {
+            "cognition": {"agent": {"system_prompt": "旧工作说明"}},
+            "actions": {"agent": {"workspace": {"requires_project_root": True}}},
+        },
+    }
+    mf_file = pack / "manifest.json"
+    mf_file.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    ports = ec.EmployeeCommandPorts(
+        database=lambda: None, library=lambda: lib, materialize=lambda *_a, **_k: True
+    )
+    ec._save_bench_record(
+        ports,
+        "emp-autofix",
+        {
+            "six_dimension": {
+                "dimensions": {
+                    "executability": {"score": 35, "label": "可执行性", "reasons": ["任务失败"]}
+                }
+            },
+            "tasks_result": [{"level": 1, "ok": False, "task_desc": "q", "output_preview": "需要项目根目录"}],
+        },
+    )
+    bench_bytes_before = (pack / "bench_report.json").read_bytes()
+
+    from modstore_server.services import llm as llm_services
+    from modstore_server.workbench.schemas import EmployeeBenchAutoFixBody
+
+    monkeypatch.setattr(llm_services, "resolve_platform_bench_llm", lambda: ("litellm", "m"))
+
+    async def fake_dispatch(*_a, **_k):
+        return {
+            "ok": True,
+            "content": json.dumps(
+                {
+                    "system_prompt": "新通用工作说明：先澄清诉求，再分步处理并给出依据",
+                    "disable_project_root_requirement": True,
+                    "change_summary": "补充执行步骤并解除项目根限制",
+                },
+                ensure_ascii=False,
+            ),
+        }
+
+    monkeypatch.setattr(llm_services, "chat_dispatch_via_platform_only", fake_dispatch)
+    res = await ec.employee_bench_auto_fix(
+        EmployeeBenchAutoFixBody(employee_id="emp-autofix"),
+        SimpleNamespace(id=7),
+        ports=ports,
+    )
+    assert res["ok"] is True and res["version"] == "1.1.0"
+    saved = json.loads(mf_file.read_text(encoding="utf-8"))
+    v2 = saved["employee_config_v2"]
+    assert v2["cognition"]["agent"]["system_prompt"].startswith("新通用工作说明")
+    assert v2["actions"]["agent"]["workspace"]["requires_project_root"] is False
+    assert (pack / "bench_report.json").read_bytes() == bench_bytes_before
+
+
+def test_normalize_fixed_tasks_keeps_valid_levels():
+    raw = [{"level": "2", "tasks": [{"id": "a", "task_desc": "题2"}]}, {"level": 9, "tasks": []}]
+    out = ec._normalize_fixed_tasks(raw)
+    assert out == [{"level": 2, "tasks": [{"id": "a", "task_desc": "题2"}]}]

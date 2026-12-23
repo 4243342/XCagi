@@ -38,7 +38,7 @@ DIMENSION_WEIGHTS = {
 }
 CRITICAL_DIMENSION_KEYS = frozenset({"executability", "pack_compliance", "domain_delivery"})
 PASS_OVERALL = 70.0
-PASS_EACH_DIM = 50.0
+PASS_EACH_DIM = 60.0
 PASS_CRITICAL_DIM = 60.0
 GRADE_TIERS: Tuple[Tuple[str, str, float], ...] = (
     ("S", "S级·卓越", 92.0),
@@ -111,15 +111,15 @@ def finalize_dimension_report(
     critical_failed_dims = [
         key for key in CRITICAL_DIMENSION_KEYS if dims[key]["score"] < PASS_CRITICAL_DIM
     ]
-    passed = overall >= PASS_OVERALL and not failed_dims
-    critical_failed = bool(critical_failed_dims) or not passed
+    passed = (
+        overall >= PASS_OVERALL and not failed_dims and not critical_failed_dims
+    )
+    critical_failed = bool(critical_failed_dims)
     for key in critical_failed_dims:
         grade = score_to_grade(dims[key]["score"], force_g=True)
         dims[key]["grade"] = grade["code"]
         dims[key]["grade_label"] = grade["label"]
     overall_grade = score_to_grade(overall, force_g=critical_failed)
-    if critical_failed and overall_grade["code"] not in ("F", "G"):
-        overall_grade = score_to_grade(min(overall, 39.9), force_g=True)
     return {
         "dimensions": dims,
         "overall_score": overall,

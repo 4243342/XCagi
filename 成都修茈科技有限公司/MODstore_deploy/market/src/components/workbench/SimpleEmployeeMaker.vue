@@ -287,14 +287,24 @@
       <div class="maker-card maker-card--narrow maker-bench">
         <div class="maker-card__head maker-card__head--row">
           <h2 class="maker-card__title">基准测试</h2>
-          <button
-            type="button"
-            class="btn btn-primary maker-bench__run"
-            :disabled="benchRunning || !onboardEmployeeId"
-            @click="retryBenchmark"
-          >
-            {{ benchRunning ? `评测中 ${benchElapsed}s` : benchTested ? '重新测试' : '开始基准测试' }}
-          </button>
+          <div class="maker-bench__head-actions">
+            <button
+              type="button"
+              class="btn btn-primary maker-bench__run"
+              :disabled="benchRunning || !onboardEmployeeId"
+              @click="retryBenchmark"
+            >
+              {{ benchRunning ? `评测中 ${benchElapsed}s` : benchTested ? '重新测试' : '开始基准测试' }}
+            </button>
+            <button
+              type="button"
+              class="btn maker-secondary-btn maker-bench__auto"
+              :disabled="benchRunning || autoFixRunning || Boolean(benchOptimizingKey) || !onboardEmployeeId"
+              @click="runAutoOptimizeAndBench"
+            >
+              {{ autoFixRunning ? `一键优化中 ${benchElapsed}s` : '一键优化并重新测' }}
+            </button>
+          </div>
         </div>
         <p v-if="!onboardEmployeeId" class="maker-hint">
           请先在「员工草稿」保存并发布一次员工，系统会自动执行基准测试。
@@ -313,6 +323,15 @@
           <p v-if="benchError" class="maker-error" role="alert">{{ benchError }}</p>
           <p v-if="benchOptimizeNotice" class="maker-bench__optimize-notice">{{ benchOptimizeNotice }}</p>
           <p v-if="benchOptimizeError" class="maker-error" role="alert">{{ benchOptimizeError }}</p>
+          <div v-if="autoFixRunning || autoFixRounds.length || autoFixSummary" class="maker-bench__autofix">
+            <p class="maker-hint">目标：六维总分 ≥70 且每维 ≥60。每轮只修改工作说明/配置，并用同一组考题真实重测，不修改分数。</p>
+            <ul v-if="autoFixRounds.length" class="maker-bench__autofix-list">
+              <li v-for="r in autoFixRounds" :key="r.round">
+                第 {{ r.round }} 轮：{{ r.summary }} → 重测总分 {{ r.overall.toFixed(1) }}、最低维 {{ r.minScore }} 分（{{ r.passed ? '已通关' : '未通关' }}）
+              </li>
+            </ul>
+            <p v-if="autoFixSummary" class="maker-bench__optimize-notice">{{ autoFixSummary }}</p>
+          </div>
           <div v-if="benchReport" class="maker-bench__report">
             <EmployeeSixDimPanel
               :report="benchReport"
@@ -827,6 +846,11 @@ const pushingHost = ref(false)
 const exportingPack = ref(false)
 const localUseNotice = ref('')
 const localUseError = ref('')
+const autoFixRunning = ref(false)
+const autoFixStage = ref('')
+const autoFixSummary = ref('')
+const autoFixRounds = ref<Array<{ round: number; summary: string; overall: number; minScore: number; passed: boolean }>>([])
+const benchTasksResult = ref<Array<Record<string, unknown>>>([])
 const benchElapsed = ref(0)
 let benchTimer: ReturnType<typeof setInterval> | null = null
 
@@ -852,6 +876,9 @@ function startBenchTimer() {
 }
 
 const benchStatusText = computed(() => {
+  if (autoFixRunning.value && autoFixStage.value) {
+    return `${autoFixStage.value}（已耗时 ${benchElapsed.value}s）`
+  }
   if (benchOptimizingKey.value) {
     return `AI 正在根据评测问题优化「${benchOptimizingKey.value}」维度的工作说明，随后自动重新评测…`
   }
@@ -975,18 +1002,25 @@ async function runOnboarding(employeeId: string) {
   }
 }
 
-async function runBenchmarkStep(id: string) {
-  if (!id || benchRunning.value) return
+async function runBenchmarkStep(id: string, opts?: { fromAuto?: boolean; fixedTasks?: Array<Record<string, unknown>> }) {
+  if (!id || (benchRunning.value && !opts?.fromAuto)) return
   benchRunning.value = true
   benchError.value = ''
-  benchReport.value = null
+  if (!opts?.fromAuto) benchReport.value = null
   benchLlmError.value = ''
-  startBenchTimer()
-  patchOnboardStep('bench', { status: 'running', detail: '正在评测（生成测试任务 → 执行评分 → 六维评估），已耗时 0s…' })
+  if (!opts?.fromAuto) startBenchTimer()
+  patchOnboardStep('bench', {
+    status: 'running',
+    detail: opts?.fixedTasks
+      ? '正在使用同一组固定考题真实重测（执行评分 → 六维评估）…'
+      : '正在评测（生成测试任务 → 执行评分 → 六维评估）…',
+  })
   patchOnboardStep('publish', { status: 'pending', detail: '' })
   patchOnboardStep('install', { status: 'pending', detail: '' })
   try {
-    const res = (await api.employeeSyncTest(id, hostBaseUrl.value.trim())) as
+    const res = (opts?.fixedTasks
+      ? await api.employeeSyncTest(id, hostBaseUrl.value.trim(), undefined, undefined, opts.fixedTasks)
+      : await api.employeeSyncTest(id, hostBaseUrl.value.trim())) as
       | {
           ok?: boolean
           stage?: string
@@ -998,11 +1032,15 @@ async function runBenchmarkStep(id: string) {
             overall_score?: number
             six_dimension?: SixDimensionReport | null
             six_dimension_llm_meta?: { llm_error?: string } | null
+            tasks_result?: Array<Record<string, unknown>>
           }
           fhd_install?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }
         }
       | undefined
     const bench = res?.bench
+    if (Array.isArray(bench?.tasks_result) && bench.tasks_result.length) {
+      benchTasksResult.value = bench.tasks_result
+    }
     if (bench?.six_dimension) benchReport.value = bench.six_dimension
     benchLlmError.value = String(bench?.six_dimension_llm_meta?.llm_error || '')
     if (res?.ok === false) {
@@ -1042,8 +1080,104 @@ async function runBenchmarkStep(id: string) {
     patchOnboardStep('bench', { status: 'error', detail: msg })
     onboardSummary.value = `自动上岗未完成：${msg}`
     benchTested.value = true
+    if (opts?.fromAuto) throw e
+  } finally {
+    if (!opts?.fromAuto) {
+      benchRunning.value = false
+      stopBenchTimer()
+    }
+  }
+}
+
+function isSixPassing(report: SixDimensionReport | null | undefined): boolean {
+  const dims = report?.dimensions || {}
+  const entries = Object.values(dims)
+  if (!report || entries.length < 6) return false
+  const minScore = Math.min(...entries.map((d) => Number(d?.score ?? 0)))
+  return Number(report.overall_score ?? 0) >= 70 && minScore >= 60
+}
+
+function lowestSixDim(report: SixDimensionReport | null | undefined): { label: string; score: number } {
+  const entries = Object.values(report?.dimensions || {})
+  let best = { label: '-', score: 0 }
+  for (const d of entries) {
+    const sc = Number(d?.score ?? 0)
+    if (best.label === '-' || sc < best.score) best = { label: String(d?.label || '-'), score: sc }
+  }
+  return best
+}
+
+function toFixedTaskGroups(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const groups: Record<number, Array<Record<string, string>>> = {}
+  for (const row of rows) {
+    const lv = Number(row.level || 0)
+    if (lv < 1 || lv > 5) continue
+    const desc = String(row.task_desc || '').trim()
+    if (!desc) continue
+    ;(groups[lv] ||= []).push({ id: String(row.task_id || `${lv}-${groups[lv]?.length || 0}`), task_desc: desc })
+  }
+  return Object.keys(groups)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .map((lv) => ({ level: lv, tasks: groups[lv] }))
+}
+
+async function runAutoOptimizeAndBench() {
+  const id = onboardEmployeeId.value
+  if (!id || benchRunning.value || autoFixRunning.value || benchOptimizingKey.value) return
+  autoFixRunning.value = true
+  benchRunning.value = true
+  benchError.value = ''
+  benchOptimizeError.value = ''
+  benchOptimizeNotice.value = ''
+  autoFixSummary.value = ''
+  autoFixRounds.value = []
+  startBenchTimer()
+  try {
+    if (!benchReport.value || !benchTasksResult.value.length) {
+      autoFixStage.value = '首次运行基准评测以建立对比基准与固定考题集…'
+      await runBenchmarkStep(id, { fromAuto: true })
+    }
+    const fixedTasks = toFixedTaskGroups(benchTasksResult.value)
+    if (!fixedTasks.length) {
+      throw new Error('未拿到可用于复测的测试任务列表，请先手动重试一次基准测试')
+    }
+    const maxRounds = 3
+    for (let round = 1; round <= maxRounds; round++) {
+      if (isSixPassing(benchReport.value)) {
+        autoFixSummary.value = `当前已达通关标准（总分 ${benchReport.value?.overall_score}、各维均 ≥60），无需继续修改。`
+        break
+      }
+      autoFixStage.value = `第 ${round}/${maxRounds} 轮：模型诊断未达标维度并修改工作说明…`
+      const fixRes = (await api.employeeBenchAutoFix(id)) as
+        | { change_summary?: string; version?: string }
+        | undefined
+      const changeSummary = String(fixRes?.change_summary || '已更新工作说明与配置').trim()
+      autoFixStage.value = `第 ${round}/${maxRounds} 轮：使用同一组固定考题真实重测中（不修改分数）…`
+      await runBenchmarkStep(id, { fromAuto: true, fixedTasks })
+      const low = lowestSixDim(benchReport.value)
+      const passedNow = isSixPassing(benchReport.value)
+      autoFixRounds.value.push({
+        round,
+        summary: `${changeSummary}${fixRes?.version ? `（v${fixRes.version}）` : ''}`,
+        overall: Number(benchReport.value?.overall_score ?? 0),
+        minScore: low.score,
+        passed: passedNow,
+      })
+      if (passedNow) {
+        autoFixSummary.value = `第 ${round} 轮同一套考题真实重测后已达通关标准（总分 ${benchReport.value?.overall_score}、各维均 ≥60）。`
+        break
+      }
+      if (round === maxRounds) {
+        autoFixSummary.value = `已完成 ${maxRounds} 轮模型修复与同一套考题重测，仍未全部达到每维 ≥60（当前最低：${low.label} ${low.score} 分，总分 ${benchReport.value?.overall_score ?? '-'}）。以上为真实重测结果，不会修改分数凑通过，可稍后再试或查看各维原因。`
+      }
+    }
+  } catch (e: unknown) {
+    autoFixSummary.value = `一键优化中止：${errTextOf(e)}（已保留最后一次真实重测分数）`
   } finally {
     benchRunning.value = false
+    autoFixRunning.value = false
+    autoFixStage.value = ''
     stopBenchTimer()
   }
 }
@@ -2180,6 +2314,27 @@ async function confirmMemories() {
   font-size: 13px;
   color: var(--maker-text-2);
   line-height: 1.5;
+}
+
+.maker-bench__head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.maker-bench__autofix {
+  margin-top: 0.6rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--maker-card-border, #e5e7eb);
+  border-radius: 10px;
+}
+
+.maker-bench__autofix-list {
+  margin: 0.4rem 0;
+  padding-left: 1.1rem;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--maker-text, #111827);
 }
 
 .maker-bench__local {
