@@ -22,7 +22,7 @@
 OpenAI 兼容客户端通过 `GET /v1/models` 发现管理员登记的池内别名，并使用同一别名请求 `POST /v1/chat/completions`。设置 `MODSTORE_LLM_POOL_ALIASES` 为别名到现有计费模型 ID 的 JSON 映射，例如 `{"xcmax-doubao-code":"doubao/doubao-seed-2-1-pro-260915"}`。仅列出当前账户能通过平台凭据调用、且已通过聊天能力和平台计费规则的条目。套餐路线应先在平台单独配置凭据和计费。
 
 ```bash
-bash FHD/scripts/dev/run_modstore_daily_local.sh restart
+bash xc/scripts/dev/run_modstore_daily_local.sh restart
 ```
 
 默认使用本目录（工作区 `成都修茈科技有限公司/MODstore_deploy`）；若目录缺失则回退 `~/XCMAX-archives/.../MODstore_deploy`。
@@ -77,13 +77,13 @@ CI 安装既有 `llm-router` extra，使用真实固定版 SDK 回归缺失、�
 
 业务重放复用原 `WorkflowEngine.run_sandbox(mock_employees=False)`、`EmployeeRuntimeClient` 和已批准的原生文件员工包，在临时 SQLite、目录和上述固定 SRT 0.0.83 的原生系统边界中执行：网络与 Unix socket 默认全部拒绝，仅本次回放目录可写，运行时与 SDK 源码只读。API 封存与 CLI `decide` 共用同一固定员工入口；缺少组件、不支持的宿主、超时或任一双臂执行未核验均不晋级，不降级到普通子进程。服务端与 CI 须配置 `PROMPTFOO_SANDBOX_ENTRY` 到该固定包的 `dist/cli.js`，安装 Node 22.12+；原生业务回放本轮仅准入下文 Ubuntu 22.04 非 root、bubblewrap / socat / ripgrep 与原生 seccomp 的命名空间合同；其他平台明确阻断。固定版 SRT 的 macOS 系统解析服务有残余边界，不据此承诺严格离线回放；外层模型生成沿其原有平台合同。原交付首次准入冻结输入原件、员工包及可选独立参考文件，后续重验复用摘要已核验的 SQL 快照，不重读或补造训练参考，客户权限、业务输入和员工包仍实时核验；候选仅能使用原合同输入和前序产物，输出与必交文件路径必须匹配原合同。参考字节不进入员工进程，由父进程用 openpyxl / 标准库 CSV 独立对账；未缓存的 Excel 公式不能据此证明计算正确。CSV 依据冻结参考文件的方言核对列与单元格并保留空白；方言有歧义或只有单列时，仅接受字节完全一致。promptfoo 原有导出脱敏保持开启，服务端只从已核验的冻结输入恢复被省略的摘要或字节，并独立执行；公开 Actions artifact 仅保留统计和摘要。进程退出、模型自报通过或仅生成同名文件都不足以通过核验。
 
-重放与外层 promptfoo 共用 `FHD/scripts/autonomy/runtime_tools/capability_trainer_deps` 的完整依赖锁（SRT `0.0.83`、promptfoo `0.126.0`）。部署时将该目录的 `package.json` 和 `package-lock.json` 复制到运行时目录，使用 Node 22.12+ 执行 `npm ci --prefix <绝对运行时目录> --ignore-scripts --no-audit --no-fund`。服务环境的 `PROMPTFOO_SANDBOX_ENTRY` 须为 `<绝对运行时目录>/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js`；服务端通过既有 `promptfoo_sandbox.mjs --replay` 入口复用该固定 CLI。
+重放与外层 promptfoo 共用 `xc/scripts/autonomy/runtime_tools/capability_trainer_deps` 的完整依赖锁（SRT `0.0.83`、promptfoo `0.126.0`）。部署时将该目录的 `package.json` 和 `package-lock.json` 复制到运行时目录，使用 Node 22.12+ 执行 `npm ci --prefix <绝对运行时目录> --ignore-scripts --no-audit --no-fund`。服务环境的 `PROMPTFOO_SANDBOX_ENTRY` 须为 `<绝对运行时目录>/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js`；服务端通过既有 `promptfoo_sandbox.mjs --replay` 入口复用该固定 CLI。
 
 原业务输入按实际字节分组，稳定保留约五分之一组作 holdout；相同原件不能通过改名、换客户或模板进入两组。每轮在提案前按来源固定排序选择一个开发案例和一个保留案例，总私有上下文不超过 160 KB；这是执行与传输成本边界，不是线上效果所需样本量。只有开发组进入提示词提案，独立基准与保留任务不发送给提案模型；缺任一组、原件或有效基准时在付费提案前阻断。模型生成仍在原外层 SRT 内；业务断言明确返回尚未核验／失败，禁止为嵌套回放放宽命名空间。原 `seal_evaluation` 在外层结束后先校验完整案例、provider、源码摘要与 holdout 矩阵，再逐项建立独立 SRT 回放并按真实制品重算双臂得分；原始 promptfoo 全部 PASS 也不能代替此证据。服务端仍先从原 SQL 核对全部选中案例、合同、账号和发布身份，再沿同一封存入口独立重跑完整双臂评测；候选须无回归、全部保留案例通过且确有改善，才能沿原 Retort / LangGraph 审批进入 GrowthBook 客户实验。离线通过不是客户确认、线上收益或推广许可，推广、撤回和下一轮反馈仍走同一原链路。
 
 前置快照由已有 `MODSTORE_RETORT_PROTOCOLS` 的 `training_candidate.offline_business_replay.references` 显式配置，格式为 `{ "<source_group_sha256>": [{ "output_path": "outputs/report.xlsx", "reference_path": "approved/report.xlsx", "sha256": "<已独立审核的参考文件 SHA-256>" }] }`。源组由 `workflow_training_replay.source_group_sha256` 按原合同业务输入计算；参考文件须属于同一授权工作区、覆盖全部必交文件，且不能是原输入或本次产生的文件。当前适配有界的 CSV/XLSX 文件交付；没有配置、历史原件缺失、基准摘要不符或超出传输边界时，正常交付仍沿原流程运行，但不产生合格训练证据。不会从失败产物事后补造正确答案。
 
-训练候选仍按原 `training_plan` 将提示词替换写入共享主干并正式发布。新实验、续租和推广前同时核对固定 `release_sha` 的 GitHub 源码常量及当前进程 `SYSTEM_PROMPT` 等于批准 treatment，使下一轮继续从同一主干基线采样；读回失败阻止新增流量或推广，原回滚和停止路径仍可运行。SRT 仅追加原文件员工 SDK 所需 `FHD/app` 的只读许可，网络、凭据和写目录边界保持。
+训练候选仍按原 `training_plan` 将提示词替换写入共享主干并正式发布。新实验、续租和推广前同时核对固定 `release_sha` 的 GitHub 源码常量及当前进程 `SYSTEM_PROMPT` 等于批准 treatment，使下一轮继续从同一主干基线采样；读回失败阻止新增流量或推广，原回滚和停止路径仍可运行。SRT 仅追加原文件员工 SDK 所需 `xc/app` 的只读许可，网络、凭据和写目录边界保持。
 RAG 的 `rag_context_prompt` / `employee_rag_context` 消费者位于原员工认知入口，在权限过滤后的检索资料上替换 `rag_service.RAG_SYSTEM_PROMPT`，仍使用原模型调用、费用和预算。私有 SQL 冻结原消息角色、资料与提示词摘要；`rag_citation_integrity` 只核对回答具有引用且编号存在，**不证明陈述受资料支持或业务成功**。原 `MODSTORE_RETORT_PROTOCOLS` 的 RAG training_candidate 和获批 cohort 控制失败采集；现有双镜像 trainer 经 pinned promptfoo、服务端重验与 Retort 审批产生候选。在线统计要求 `rag_outcomes.source=modstore_rag_observations_postgres_v1`、固定 SQL 和按账户 `MAX(VALUE)`，重复调用不增加独立账户样本；停止损失同样按失败账户计算。撤回、过期租约、权限变化或跟踪落库失败均不能增加合格实验结果；推广后继续核验资料权限但不追加实验样本。原资料仅经私有训练端点读取，公共事件只包含身份和摘要。此消费者演进 RAG 上下文提示词，检索算法、模型路由和预算策略仍各需真实消费者与独立效果合同。
 `workflow_customer_accepted_outcome` 将原企业客户的串行原生文件员工图与付款/KPI 协议、逐节点制品及原客户确认关联到原 assignment。下游仅引用本次实际前驱输出，全部必交文件均须同制品、同协议且观察窗成熟；内部中间文件不强制客户确认。真实执行合同及完整图返回保留在 SQL，内部事件仅公开固定身份摘要。分支、循环及任意外部副作用图仍需各自生产者和授权合同。
 原触发器和 JWT API 共用 SQLAlchemy 收尾：图真实返回、序列化并核对全部节点及制品后，先封存原 graph_returned，再按原执行身份和 running 状态 CAS 保存终态与反馈。客户图在外部钱包等待前完成此持久化；钱包结果不确定不改写业务事实，也不由恢复器重扣。新进程只读核对原封存记录，缺完整返回、制品损坏或身份变化保持待核对；PRODUCED 本身不能证明整图完成。
@@ -171,7 +171,7 @@ L6 可用 `policy.retort_template_id` 选择 `MODSTORE_RETORT_PROTOCOLS` 中已�
 
 工作动态复用 [Element Plus Timeline 2.14.8](https://github.com/element-plus/element-plus/tree/2.14.8)（MIT）呈现工单回执。交付跟进沿用现有客服工单的员工路由、恢复和显式审批；站内提醒由 [APScheduler 3.11.3](https://github.com/agronholm/apscheduler/tree/3.11.3)（MIT）在 MODstore 调度进程运行。只有显式关注的交付工单进入提醒，截止时间来自工单字段。
 
-私人记忆由 FHD 的 MemoryV2 保持权威记录并用 [Mem0 2.2.1](https://github.com/mem0ai/mem0/tree/v2.2.1)（Apache-2.0）召回。管理端从 Persona-A 读取对话风格。管理员通过「工作动态 → 我的记忆」主动新增、更正或删除记忆。部署时在 FHD API 和 MODstore API 的受保护环境中配置同一个专用 `XIAOC_ADMIN_CONTEXT_TOKEN`，MODstore 通过 `XIAOC_ADMIN_CONTEXT_FHD_URL`（未设置时用 `XCAGI_FHD_INTERNAL_URL`）访问 FHD 内网。管理员需用同一账号在 FHD 保持有效的管理端登录。未联通时，记忆区会提示不可用，普通小 C 对话和交付跟进仍可使用。详见 [FHD 复用说明](../../FHD/README.md#对话上下文与技能的来源)。
+私人记忆由 FHD 的 MemoryV2 保持权威记录并用 [Mem0 2.2.1](https://github.com/mem0ai/mem0/tree/v2.2.1)（Apache-2.0）召回。管理端从 Persona-A 读取对话风格。管理员通过「工作动态 → 我的记忆」主动新增、更正或删除记忆。部署时在 FHD API 和 MODstore API 的受保护环境中配置同一个专用 `XIAOC_ADMIN_CONTEXT_TOKEN`，MODstore 通过 `XIAOC_ADMIN_CONTEXT_FHD_URL`（未设置时用 `XCAGI_FHD_INTERNAL_URL`）访问 FHD 内网。管理员需用同一账号在 FHD 保持有效的管理端登录。未联通时，记忆区会提示不可用，普通小 C 对话和交付跟进仍可使用。详见 [FHD 复用说明](../../xc/README.md#对话上下文与技能的来源)。
 
 # Company ticket read grants
 

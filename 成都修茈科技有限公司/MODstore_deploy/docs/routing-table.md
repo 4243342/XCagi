@@ -13,7 +13,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 | craft-workshop | **artifact-generator** (产物生成员工) | `workbench/sessions/*`<br>`workbench/artifacts/*`<br>`yuangon/**` | — |
 | craft-workshop | **code-validator** (代码校验员工) | `workbench/sessions/*`<br>`workbench/validation/*` | — |
 | craft-workshop | **employee-planner** (规划设计员工) | `workbench/sessions/*`<br>`workbench/plans/*` | — |
-| craft-workshop | **hex-quality-assessor** (六维质检员工) | `FHD/mods/_employees/hex-quality-assessor/**`<br>`yuangon/craft-workshop/hex-quality-assessor/**`<br>`workbench/sessions/*` | — |
+| craft-workshop | **hex-quality-assessor** (六维质检员工) | `xc/mods/_employees/hex-quality-assessor/**`<br>`yuangon/craft-workshop/hex-quality-assessor/**`<br>`workbench/sessions/*` | — |
 | craft-workshop | **host-checker** (运维员工) | `workbench/sessions/*`<br>`workbench/hostcheck/*` | — |
 | craft-workshop | **intent-analyst** (需求分析员工) | `workbench/sessions/*`<br>`workbench/intent/*` | — |
 | craft-workshop | **miniapp-builder** (小程序员工) | `workbench/sessions/*`<br>`workbench/scripts/*` | — |
@@ -29,24 +29,24 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 | modstore-backend | **payment-billing-reconciler** (支付账单对账员) | `MODstore_deploy/modstore_server/reconciliation.py`<br>`MODstore_deploy/modstore_server/api/payment_routes.py`<br>`MODstore_deploy/modstore_server/payment_orders.py` | — |
 | modstore-frontend | **market-frontend-dev** (市场前端开发员) | `MODstore_deploy/market/src/views/*.vue`<br>`MODstore_deploy/market/src/views/workflow/**`<br>`MODstore_deploy/market/src/views/WorkbenchHomeView.vue` | — |
 | modstore-frontend | **workbench-ux-stylist** (工作台 UX 设计员) | `MODstore_deploy/market/src/views/workbench/**`<br>`MODstore_deploy/market/src/components/workbench/**`<br>`MODstore_deploy/market/src/components/admin/**` | — |
-| partner-ecosystem | **ecosystem-delivery-reporter** (生态交付回传员) | `MODstore_deploy/modstore_server/**/production_line*`<br>`MODstore_deploy/modstore_server/**/operations*`<br>`FHD/app/**/telemetry/**` | — |
+| partner-ecosystem | **ecosystem-delivery-reporter** (生态交付回传员) | `MODstore_deploy/modstore_server/**/production_line*`<br>`MODstore_deploy/modstore_server/**/operations*`<br>`xc/app/**/telemetry/**` | — |
 | partner-ecosystem | **ecosystem-investor-portal-officer** (投资方只读门户员) | `MODstore_deploy/market/src/**/admin/**`<br>`MODstore_deploy/market/src/views/**/Investor*`<br>`MODstore_deploy/modstore_server/**/investor*` | — |
 | partner-ecosystem | **ecosystem-joint-catalog-officer** (联合 Catalog 策展员) | `MODstore_deploy/modstore_server/catalog*`<br>`MODstore_deploy/modstore_server/**/packages.json`<br>`MODstore_deploy/market/src/**/catalog*` | — |
-| partner-ecosystem | **ecosystem-partner-onboard-officer** (生态伙伴接入员) | `MODstore_deploy/modstore_server/**/partner*`<br>`MODstore_deploy/modstore_server/**/tenant**`<br>`FHD/app/**/external_crm*` | — |
-| partner-ecosystem | **ecosystem-revenue-share-reconciler** (生态分润对账员) | `MODstore_deploy/modstore_server/**/reconciliation*`<br>`MODstore_deploy/java_payment_service/**/Order*`<br>`FHD/app/**/payment*` | — |
+| partner-ecosystem | **ecosystem-partner-onboard-officer** (生态伙伴接入员) | `MODstore_deploy/modstore_server/**/partner*`<br>`MODstore_deploy/modstore_server/**/tenant**`<br>`xc/app/**/external_crm*` | — |
+| partner-ecosystem | **ecosystem-revenue-share-reconciler** (生态分润对账员) | `MODstore_deploy/modstore_server/**/reconciliation*`<br>`MODstore_deploy/java_payment_service/**/Order*`<br>`xc/app/**/payment*` | — |
 | platform-core | **change-request-auditor** (变更评审员) | `MODstore_deploy/modstore_server/api/change_request_api.py`<br>`MODstore_deploy/modstore_server/eventing/audit/**`<br>`MODstore_deploy/scripts/audit_*.py` | `ops.change_request.submitted`, `employee.task.done:test-qa-runner` |
 | platform-core | **daily-orchestrator** (每日编排员) | `MODstore_deploy/market/src/**`<br>`MODstore_deploy/modstore_server/**`<br>`MODstore_deploy/tests/**` | — |
-| platform-core | **delivery-receipt-officer** (交付签收员) | `FHD/app/**/ops_closure/**`<br>`FHD/mods/xcagi-workflow-employee-receipt-confirm/**`<br>`MODstore_deploy/modstore_server/**/delivery**` | `ops.delivery.milestone_ready` |
-| platform-core | **enterprise-adoption-officer** (企业使用跟踪员) | `FHD/app/**/telemetry/**`<br>`FHD/app/**/crm/**`<br>`MODstore_deploy/modstore_server/**/tenant**` | — |
-| platform-core | **fhd-core-maintainer** (FHD 核心应用维护员) | `FHD/app/**`<br>`FHD/tests/**`<br>`FHD/pyproject.toml` | `telemetry.backlog.created`, `employee.task.failed:test-qa-runner` |
+| platform-core | **delivery-receipt-officer** (交付签收员) | `xc/app/**/ops_closure/**`<br>`xc/mods/xcagi-workflow-employee-receipt-confirm/**`<br>`MODstore_deploy/modstore_server/**/delivery**` | `ops.delivery.milestone_ready` |
+| platform-core | **enterprise-adoption-officer** (企业使用跟踪员) | `xc/app/**/telemetry/**`<br>`xc/app/**/crm/**`<br>`MODstore_deploy/modstore_server/**/tenant**` | — |
+| platform-core | **fhd-core-maintainer** (FHD 核心应用维护员) | `xc/app/**`<br>`xc/tests/**`<br>`xc/pyproject.toml` | `telemetry.backlog.created`, `employee.task.failed:test-qa-runner` |
 | platform-core | **github-pr-gatekeeper** (GitHub PR 守门员) | `.github/dependabot.yml`<br>`.github/workflows/gitleaks.yml`<br>`.github/workflows/codeql.yml` | `dependabot.pr.opened`, `dependabot.autofix.triggered` |
 | platform-core | **intake-dispatcher** (需求接入员) | `contact-intake.js`<br>`MODstore_deploy/modstore_server/eventing/intake/**`<br>`MODstore_deploy/modstore_server/api/intake_api.py` | `ops.intake.user_request`, `employee.task.done:wechat-contacts-ai-employee`, `ops.intake.customer_ticket`, `ops.intake.candidate_pack` |
-| platform-core | **mobile-android-release-officer** (Android 发版员) | `FHD/mobile-flutter-poc/**`<br>`FHD/.github/workflows/ci-mobile-flutter.yml`<br>`FHD/.github/workflows/release-android.yml` | — |
-| platform-core | **mobile-ios-release-officer** (iOS 发版员) | `FHD/mobile-flutter-poc/ios/**`<br>`FHD/mobile-flutter-poc/fastlane/**`<br>`FHD/.github/workflows/release-ios.yml` | — |
-| platform-core | **mods-and-eskill-curator** (Mods/ESkill 策展员) | `mods/**`<br>`FHD/mods/**`<br>`eskill-prototype/**` | `employee.task.done:employee-pack-curator`, `change_request.applied` |
+| platform-core | **mobile-android-release-officer** (Android 发版员) | `xc/mobile-flutter-poc/**`<br>`xc/.github/workflows/ci-mobile-flutter.yml`<br>`xc/.github/workflows/release-android.yml` | — |
+| platform-core | **mobile-ios-release-officer** (iOS 发版员) | `xc/mobile-flutter-poc/ios/**`<br>`xc/mobile-flutter-poc/fastlane/**`<br>`xc/.github/workflows/release-ios.yml` | — |
+| platform-core | **mods-and-eskill-curator** (Mods/ESkill 策展员) | `mods/**`<br>`xc/mods/**`<br>`eskill-prototype/**` | `employee.task.done:employee-pack-curator`, `change_request.applied` |
 | platform-core | **task-router-officer** (任务派发员) | `MODstore_deploy/modstore_server/eventing/router/**`<br>`MODstore_deploy/modstore_server/api/router_api.py`<br>`MODstore_deploy/modstore_server/scripts/build_routing_table.py` | `ops.intake.task.queued`, `ops.yuangon.resync.done` |
-| platform-core | **top-architect** (顶级架构师员工) | `FHD/docs/**`<br>`FHD/config/**`<br>`FHD/app/**` | `architecture.question.created`, `employee.task.failed:fhd-core-maintainer`, `employee.task.failed:mobile-ios-release-officer`, `employee.task.failed:modstore-backend-api` |
-| platform-core | **user-customer-service-officer** (用户客服员工) | `customer-service/sessions/**`<br>`customer-service/wechat/**`<br>`FHD/mods/_employees/user-customer-service-officer/**` | `ops.intake.customer_ticket` |
+| platform-core | **top-architect** (顶级架构师员工) | `xc/docs/**`<br>`xc/config/**`<br>`xc/app/**` | `architecture.question.created`, `employee.task.failed:fhd-core-maintainer`, `employee.task.failed:mobile-ios-release-officer`, `employee.task.failed:modstore-backend-api` |
+| platform-core | **user-customer-service-officer** (用户客服员工) | `customer-service/sessions/**`<br>`customer-service/wechat/**`<br>`xc/mods/_employees/user-customer-service-officer/**` | `ops.intake.customer_ticket` |
 | platform-core | **vibe-coding-maintainer** (Vibe-Coding 维护员) | `vibe-coding/src/vibe_coding/**`<br>`vibe-coding/tests/**`<br>`vibe-coding/scripts/**` | `employee.task.failed:test-qa-runner`, `employee.task.done:modstore-backend-api` |
 | quality-and-docs | **doc-knowledge-curator** (文档知识管理员) | `README.md`<br>`ESkill.md`<br>`docs/**` | `employee.task.done:mods-and-eskill-curator`, `employee.task.done:vibe-coding-maintainer`, `employee.task.done:employee-pack-curator`, `employee.task.done:test-qa-runner`, `employee.task.done:log-monitor-incident`, `employee.task.done:site-content-editor`, `employee.task.done:payment-billing-reconciler` |
 | quality-and-docs | **employee-interview-assistant** (员工信息访谈员) | `yuangon/**/README.md`<br>`yuangon/**/employee.yaml`<br>`yuangon/**/runbook.md` | — |
@@ -54,7 +54,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 | quality-and-docs | **test-qa-runner** (测试质量运行员) | `MODstore_deploy/.flake8`<br>`MODstore_deploy/_mypy_override_test.toml`<br>`MODstore_deploy/market/.ts-strict-allowlist.txt` | `employee.task.done:modstore-backend-api`, `employee.task.done:market-frontend-dev`, `employee.task.failed:modstore-backend-api` |
 | server-and-ops | **dbops-engineer** (数据库运维工程师) | `MODstore_deploy/modstore_server/models.py`<br>`MODstore_deploy/modstore_server/migrations/**`<br>`MODstore_deploy/alembic/**` | `employee.task.done:modstore-backend-api`, `employee.task.escalate:daily-orchestrator` |
 | server-and-ops | **deploy-release-officer** (发布部署主管) | `MODstore_deploy/desktop-shell/**`<br>`release/**`<br>`deploy/**` | `employee.task.done:test-qa-runner` |
-| server-and-ops | **legacy-archive-curator** (工作区归档管理员) | `_archive/**`<br>`FHD/.archive/**`<br>`FHD/docs/reports/LEGACY_CLEANUP_TRACKING.md` | — |
+| server-and-ops | **legacy-archive-curator** (工作区归档管理员) | `_archive/**`<br>`xc/.archive/**`<br>`xc/docs/reports/LEGACY_CLEANUP_TRACKING.md` | — |
 | server-and-ops | **llm-ops-engineer** (LLM 运维工程师) | `app/infrastructure/llm/**`<br>`app/mod_sdk/mod_employee_llm.py`<br>`app/application/employee_runtime/agent_runner.py` | `employee.task.escalate:security-secrets-guard`, `employee.task.escalate:daily-orchestrator` |
 | server-and-ops | **log-monitor-incident** (日志监控与事故响应员) | `coverage/**`<br>`playwright-report/**`<br>`test-results/**` | — |
 | server-and-ops | **nginx-config-engineer** (Nginx 配置工程师) | `./nginx-xiu-ci.conf`<br>`./nginx-xiu-ci-root.conf`<br>`./nginx-default.conf` | — |
@@ -114,7 +114,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - domain: 对制作车间产物执行六维质量评估与放行建议
 - depends_on: `quality-validator`
 - scope_globs:
-  - `FHD/mods/_employees/hex-quality-assessor/**`
+  - `xc/mods/_employees/hex-quality-assessor/**`
   - `yuangon/craft-workshop/hex-quality-assessor/**`
   - `workbench/sessions/*`
   - `workbench/validation/*`
@@ -422,7 +422,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - scope_globs:
   - `MODstore_deploy/modstore_server/**/production_line*`
   - `MODstore_deploy/modstore_server/**/operations*`
-  - `FHD/app/**/telemetry/**`
+  - `xc/app/**/telemetry/**`
 - forbidden_globs:
   - `_local_secrets/**`
 
@@ -458,7 +458,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - scope_globs:
   - `MODstore_deploy/modstore_server/**/partner*`
   - `MODstore_deploy/modstore_server/**/tenant**`
-  - `FHD/app/**/external_crm*`
+  - `xc/app/**/external_crm*`
 - forbidden_globs:
   - `_local_secrets/**`
   - `*.env*`
@@ -471,7 +471,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - scope_globs:
   - `MODstore_deploy/modstore_server/**/reconciliation*`
   - `MODstore_deploy/java_payment_service/**/Order*`
-  - `FHD/app/**/payment*`
+  - `xc/app/**/payment*`
 - forbidden_globs:
   - `_local_secrets/**`
   - `*.env*`
@@ -523,8 +523,8 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - depends_on: `test-qa-runner`, `change-request-auditor`
 - subscribes: `ops.delivery.milestone_ready`
 - scope_globs:
-  - `FHD/app/**/ops_closure/**`
-  - `FHD/mods/xcagi-workflow-employee-receipt-confirm/**`
+  - `xc/app/**/ops_closure/**`
+  - `xc/mods/xcagi-workflow-employee-receipt-confirm/**`
   - `MODstore_deploy/modstore_server/**/delivery**`
 - forbidden_globs:
   - `_local_secrets/**`
@@ -535,8 +535,8 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - domain: 跟踪 O6 企业使用阶段：租户激活、功能采纳、用量遥测与回访触发；与 user-customer-service-officer 分工（本岗偏数据与里程碑，客服偏交互）。
 - depends_on: `user-customer-service-officer`
 - scope_globs:
-  - `FHD/app/**/telemetry/**`
-  - `FHD/app/**/crm/**`
+  - `xc/app/**/telemetry/**`
+  - `xc/app/**/crm/**`
   - `MODstore_deploy/modstore_server/**/tenant**`
 - forbidden_globs:
   - `_local_secrets/**`
@@ -549,14 +549,14 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - depends_on: `test-qa-runner`
 - subscribes: `telemetry.backlog.created`, `employee.task.failed:test-qa-runner`
 - scope_globs:
-  - `FHD/app/**`
-  - `FHD/tests/**`
-  - `FHD/pyproject.toml`
-  - `FHD/alembic/**`
-  - `FHD/docs/api/openapi.json`
-  - `FHD/config/**`
+  - `xc/app/**`
+  - `xc/tests/**`
+  - `xc/pyproject.toml`
+  - `xc/alembic/**`
+  - `xc/docs/api/openapi.json`
+  - `xc/config/**`
   - `packages/xcagi_common/**`
-  - `FHD/mods/_employees/fhd-core-maintainer/**`
+  - `xc/mods/_employees/fhd-core-maintainer/**`
   - `yuangon/platform-core/fhd-core-maintainer/**`
 - forbidden_globs:
   - `MODstore_deploy/**`
@@ -580,8 +580,8 @@ and re-run this script (or push, the git hook + push-update-context-officer take
   - `MODstore_deploy/modstore_server/telemetry_backlog_loop.py`
   - `yuangon/platform-core/github-pr-gatekeeper/**`
 - forbidden_globs:
-  - `FHD/app/**`
-  - `FHD/frontend/src/**`
+  - `xc/app/**`
+  - `xc/frontend/src/**`
   - `MODstore_deploy/modstore_server/models.py`
   - `MODstore_deploy/modstore_server/migrations/**`
   - `_local_secrets/**`
@@ -615,9 +615,9 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - domain: Flutter Android 渠道构建与发布：统一 Flutter CI、release-android、签名 APK/AAB 与真机 smoke。
 - depends_on: `test-qa-runner`, `deploy-release-officer`
 - scope_globs:
-  - `FHD/mobile-flutter-poc/**`
-  - `FHD/.github/workflows/ci-mobile-flutter.yml`
-  - `FHD/.github/workflows/release-android.yml`
+  - `xc/mobile-flutter-poc/**`
+  - `xc/.github/workflows/ci-mobile-flutter.yml`
+  - `xc/.github/workflows/release-android.yml`
   - `release-apk/**`
 - forbidden_globs:
   - `_local_secrets/**`
@@ -628,10 +628,10 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - domain: Flutter iOS 渠道发布：Runner、Fastlane match、签名、TestFlight / App Store Connect 上传与 release 门禁。
 - depends_on: `deploy-release-officer`, `mobile-android-release-officer`
 - scope_globs:
-  - `FHD/mobile-flutter-poc/ios/**`
-  - `FHD/mobile-flutter-poc/fastlane/**`
-  - `FHD/.github/workflows/release-ios.yml`
-  - `FHD/XCAGI/resources/**`
+  - `xc/mobile-flutter-poc/ios/**`
+  - `xc/mobile-flutter-poc/fastlane/**`
+  - `xc/.github/workflows/release-ios.yml`
+  - `xc/XCAGI/resources/**`
 - forbidden_globs:
   - `_local_secrets/**`
 
@@ -642,7 +642,7 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - subscribes: `employee.task.done:employee-pack-curator`, `change_request.applied`
 - scope_globs:
   - `mods/**`
-  - `FHD/mods/**`
+  - `xc/mods/**`
   - `eskill-prototype/**`
   - `MODstore_deploy/modstore_server/market_files/**`
   - `MODstore_deploy/modstore_server/market_files/REGISTRY.json`
@@ -682,13 +682,13 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - depends_on: `doc-knowledge-curator`, `test-qa-runner`
 - subscribes: `architecture.question.created`, `employee.task.failed:fhd-core-maintainer`, `employee.task.failed:mobile-ios-release-officer`, `employee.task.failed:modstore-backend-api`
 - scope_globs:
-  - `FHD/docs/**`
-  - `FHD/config/**`
-  - `FHD/app/**`
-  - `FHD/frontend/src/**`
-  - `FHD/mobile-flutter-poc/**`
-  - `FHD/mods/_employees/**`
-  - `FHD/assets/contracts/openapi.json`
+  - `xc/docs/**`
+  - `xc/config/**`
+  - `xc/app/**`
+  - `xc/frontend/src/**`
+  - `xc/mobile-flutter-poc/**`
+  - `xc/mods/_employees/**`
+  - `xc/assets/contracts/openapi.json`
   - `scripts/dev/**`
   - `docs/**`
   - `成都修茈科技有限公司/MODstore_deploy/docs/**`
@@ -713,11 +713,11 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 - scope_globs:
   - `customer-service/sessions/**`
   - `customer-service/wechat/**`
-  - `FHD/mods/_employees/user-customer-service-officer/**`
+  - `xc/mods/_employees/user-customer-service-officer/**`
   - `yuangon/platform-core/user-customer-service-officer/**`
 - forbidden_globs:
-  - `FHD/app/**`
-  - `FHD/tests/**`
+  - `xc/app/**`
+  - `xc/tests/**`
   - `MODstore_deploy/**`
   - `_local_secrets/**`
   - `*.env*`
@@ -927,12 +927,12 @@ and re-run this script (or push, the git hook + push-update-context-officer take
 ### `legacy-archive-curator` — 工作区归档管理员
 
 - area: `server-and-ops`  ·  version: `1.0.0`  ·  yaml: [`yuangon/server-and-ops/legacy-archive-curator/employee.yaml`](../../yuangon/server-and-ops/legacy-archive-curator/employee.yaml)
-- domain: S-R R3 工作区与 legacy 归档：_archive/、FHD/.archive/、LEGACY_CLEANUP_TRACKING、xcmax-tree 排除项治理。
+- domain: S-R R3 工作区与 legacy 归档：_archive/、xc/.archive/、LEGACY_CLEANUP_TRACKING、xcmax-tree 排除项治理。
 - depends_on: `retention-officer`
 - scope_globs:
   - `_archive/**`
-  - `FHD/.archive/**`
-  - `FHD/docs/reports/LEGACY_CLEANUP_TRACKING.md`
+  - `xc/.archive/**`
+  - `xc/docs/reports/LEGACY_CLEANUP_TRACKING.md`
   - `scripts/cleanup_archive_secrets.py`
   - `scripts/build-xcmax-tree-data.py`
 - forbidden_globs:

@@ -18,7 +18,7 @@ MODstore 工作台 **「生成员工脚本」**（`employee_impls`）对应的�
 
 ### 1. Manifest：`workflow_employees`
 
-宿主编译进内存的类型见 `FHD/app/infrastructure/mods/manifest.py` → **`ModMetadata.workflow_employees`**：`list[dict[str, Any]]`，**额外字段会原样保留**（不仅限于下列键）。
+宿主编译进内存的类型见 `xc/app/infrastructure/mods/manifest.py` → **`ModMetadata.workflow_employees`**：`list[dict[str, Any]]`，**额外字段会原样保留**（不仅限于下列键）。
 
 常见约定（以仓库内 `mods/longxiang-ai-assistant/manifest.json` 为例）：
 
@@ -30,8 +30,8 @@ MODstore 工作台 **「生成员工脚本」**（`employee_impls`）对应的�
 
 ### 2. 可执行代码：`backend/employees/<stem>.py`
 
-- 由宿主 **`app.mod_sdk.mods_bus.import_mod_backend_py(mod_path, mod_id, f"employees/{stem}")`** 加载（见 `FHD/app/infrastructure/mods/mod_manager.py`：`stem` 可含子路径，实际文件为 **`backend/employees/<stem>.py`**）。
-- 参考实现：`FHD/mods/smoke-emp-mod-a7086bb8/backend/blueprints.py` 中 **`_load_employee_module`** 与 **`EMPLOYEES`** 表对 `id` / `stem` 的映射。
+- 由宿主 **`app.mod_sdk.mods_bus.import_mod_backend_py(mod_path, mod_id, f"employees/{stem}")`** 加载（见 `xc/app/infrastructure/mods/mod_manager.py`：`stem` 可含子路径，实际文件为 **`backend/employees/<stem>.py`**）。
+- 参考实现：`xc/mods/smoke-emp-mod-a7086bb8/backend/blueprints.py` 中 **`_load_employee_module`** 与 **`EMPLOYEES`** 表对 `id` / `stem` 的映射。
 - 约定入口：**`async def run(payload: dict, ctx: dict) -> dict`**（与 MODstore 生成提示词一致）。
 
 ### 3. 路由与调度：`backend/blueprints.py`（或其它 `backend.entry`）
@@ -51,12 +51,12 @@ MODstore 工作台 **「生成员工脚本」**（`employee_impls`）对应的�
 
 ## B. 独立 `employee_pack`（全局员工包）
 
-校验逻辑见 `FHD/app/infrastructure/mods/artifact_package.py` → **`validate_employee_pack_manifest`**：
+校验逻辑见 `xc/app/infrastructure/mods/artifact_package.py` → **`validate_employee_pack_manifest`**：
 
 - **`artifact`** 须为 **`employee_pack`**
 - 顶层须有 **`employee` 对象**（`dict`），且 **`employee.id`** 非空
 - **`scope`**：`global` 或 `host`（当前安装器主要支持 **`global`**）
-- 安装路径：**`mods/_employees/<pack_id>/`**（`FHD/app/infrastructure/mods/employee_registry.py`）
+- 安装路径：**`mods/_employees/<pack_id>/`**（`xc/app/infrastructure/mods/employee_registry.py`）
 
 `/api/mods/` 列表会把已安装 **employee_pack** 合并成与 Mod 类似的行（`type: employee_pack`，`workflow_employees` 由单个 `employee` 折成一项），见 **`ModManager.list_mods`**。
 
@@ -105,16 +105,16 @@ MODstore 工作台 **「生成员工脚本」**（`employee_impls`）对应的�
 
 | 内容                                       | 路径                                                    |
 | ------------------------------------------ | ------------------------------------------------------- |
-| Mod manifest 与 `workflow_employees`       | `FHD/app/infrastructure/mods/manifest.py`               |
-| `employee_pack` 校验                       | `FHD/app/infrastructure/mods/artifact_package.py`       |
-| `_employees` 安装与列表                    | `FHD/app/infrastructure/mods/employee_registry.py`      |
-| `import_mod_backend_py`                    | `FHD/app/infrastructure/mods/mod_manager.py`            |
-| SDK 重导出                                 | `FHD/app/mod_sdk/mods_bus.py`                           |
-| 迷你 Mod：加载员工 + 路由                  | `FHD/mods/smoke-emp-mod-a7086bb8/backend/blueprints.py` |
-| 真实多员工 manifest 示例                   | `FHD/mods/longxiang-ai-assistant/manifest.json`         |
-| 副窗 AI 员工开关与 manifest 合并           | `FHD/frontend/src/stores/workflowAiEmployees.ts`        |
-| manifest 员工条目与电话路径等（TS 侧约定） | `FHD/frontend/src/utils/modWorkflowEmployees.ts`        |
-| 副窗六类说明（产品文案与过程）             | `FHD/frontend/src/data/workflow-employee-docs.json`     |
+| Mod manifest 与 `workflow_employees`       | `xc/app/infrastructure/mods/manifest.py`               |
+| `employee_pack` 校验                       | `xc/app/infrastructure/mods/artifact_package.py`       |
+| `_employees` 安装与列表                    | `xc/app/infrastructure/mods/employee_registry.py`      |
+| `import_mod_backend_py`                    | `xc/app/infrastructure/mods/mod_manager.py`            |
+| SDK 重导出                                 | `xc/app/mod_sdk/mods_bus.py`                           |
+| 迷你 Mod：加载员工 + 路由                  | `xc/mods/smoke-emp-mod-a7086bb8/backend/blueprints.py` |
+| 真实多员工 manifest 示例                   | `xc/mods/longxiang-ai-assistant/manifest.json`         |
+| 副窗 AI 员工开关与 manifest 合并           | `xc/frontend/src/stores/workflowAiEmployees.ts`        |
+| manifest 员工条目与电话路径等（TS 侧约定） | `xc/frontend/src/utils/modWorkflowEmployees.ts`        |
+| 副窗六类说明（产品文案与过程）             | `xc/frontend/src/data/workflow-employee-docs.json`     |
 
 ---
 

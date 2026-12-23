@@ -7,7 +7,7 @@
 
 ## XCAGI（FHD）
 
-- `FHD/app/fastapi_app.py` 已注册 `/metrics`（`prometheus_client` 可选）。
+- `xc/app/fastapi_app.py` 已注册 `/metrics`（`prometheus_client` 可选）。
 - 请在 **Grafana** 中为 FHD 实例增加 Prometheus data source（抓 `/metrics`），与 MODstore 面板并列或合并为一个 Dashboard（按 `job` / `instance` 区分）。
 
 ## 建议抓取标签

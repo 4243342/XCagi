@@ -2,7 +2,7 @@
 
 日更编排的意图、版本计划与生产发布回执必须分开核验；编排完成不表示软件已上线。
 
-- 版本计划：`FHD/config/release_train.json`；日更编排实现：`modstore_server/daily_orchestrator*`。
+- 版本计划：`xc/config/release_train.json`；日更编排实现：`modstore_server/daily_orchestrator*`。
 - 正式发布门槛、备份、迁移、冒烟与回退：[release-checklist.md](./release-checklist.md)。
 - 固定版本审批：主线中的 `ops/releases/<完整 SHA>.json`。审批绑定准确版本、产品号、预期生产版本、完整 CI 和全量安全扫描。
 - 从 `main` 手动调度 `modstore-prod-deploy.yml`；`git_sha` 始终保持批准版本。主线随后推进不把新增变更自动纳入交付。

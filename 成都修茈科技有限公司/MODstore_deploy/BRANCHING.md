@@ -8,7 +8,7 @@
 | ------------------------------ | ------------------------------- | -------------------------------------------------------------------------- |
 | **XCMAX/**（仓根）             | FHD + MODstore + specs 单仓起源 | [`github.com/42433422/XCMAX`](https://github.com/42433422/XCMAX)（`main`） |
 | **MODstore_deploy/**（本目录） | 姊妹栈 MODstore 部署源码        | 同上（子路径 `成都修茈科技有限公司/MODstore_deploy/`）                     |
-| **FHD/**（`../../FHD`）        | XCAGI 主产品                    | 同上（子路径 `FHD/`）                                                      |
+| **xc/**（`../../FHD`）        | XCAGI 主产品                    | 同上（子路径 `xc/`）                                                      |
 | 服务器 `/root/modstore-git`    | 生产部署镜像                    | 与根仓 `main` 对齐                                                         |
 
 > 历史独立仓 **xcagi-modstore** / **ai-excel-helper** 已退役；旧 `.git` 备份：`~/XCMAX-archives/nested-git-backup-20260608/`。CI 见 [`docs/CI_SSOT.md`](../../../docs/CI_SSOT.md)。

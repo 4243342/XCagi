@@ -60,7 +60,7 @@ _与 [fhd-employee-composition.md](fhd-employee-composition.md)、[workbench-emp
 
 ## 值班编制 ↔ 桌面主控
 
-- 编制矩阵：`FHD/config/duty_roster.json`（与 MODstore `duty_roster.py` CI 对齐）
+- 编制矩阵：`xc/config/duty_roster.json`（与 MODstore `duty_roster.py` CI 对齐）
 - 桌面主控：`FHD` → `/xcmax-admin` → 值班总览 / 任务下达（代理 MODstore duty-graph）
 - 官网观测：`/admin/duty-employees`（可 deep link `xcagi://ops/duty` 回桌面）
-- 闭环文档：[`FHD/docs/guides/OPS_CLOSURE.md`](../../../FHD/docs/guides/OPS_CLOSURE.md)
+- 闭环文档：[`xc/docs/guides/OPS_CLOSURE.md`](../../../xc/docs/guides/OPS_CLOSURE.md)

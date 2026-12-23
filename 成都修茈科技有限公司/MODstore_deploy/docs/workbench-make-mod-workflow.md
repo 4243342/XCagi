@@ -108,11 +108,11 @@
 
 ## 6. FHD 宿主：扩展总线 `app.mod_sdk` 与 Mod 落地
 
-编排生成的 Mod 目录需出现在 FHD 的 **`XCAGI_MODS_ROOT`**（或默认的 `mods/`）下，由宿主 [`ModManager.load_mod_routes`](e:\FHD\app\infrastructure\mods\mod_manager.py) 挂载 `register_fastapi_routes`。
+编排生成的 Mod 目录需出现在 FHD 的 **`XCAGI_MODS_ROOT`**（或默认的 `mods/`）下，由宿主 [`ModManager.load_mod_routes`](../../../xc/app/infrastructure/mods/mod_manager.py) 挂载 `register_fastapi_routes`。
 
 ### 6.1 唯一稳定对接面
 
-FHD 约定：**Mod 业务代码只允许** `from app.mod_sdk.<子模块> import ...`（见 [`FHD/app/mod_sdk/__init__.py`](e:\FHD\app\mod_sdk__init__.py)）。常见子模块：
+FHD 约定：**Mod 业务代码只允许** `from app.mod_sdk.<子模块> import ...`（见 [`xc/app/mod_sdk/__init__.py`](../../../xc/app/mod_sdk/__init__.py)）。常见子模块：
 
 | 子模块                     | 用途                                                                                                                                                                                     |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -141,7 +141,7 @@ FHD 约定：**Mod 业务代码只允许** `from app.mod_sdk.<子模块> import 
 | 前端 regenerate API                                 | `market/src/api.ts` → `frontend/regenerate`                                    |
 | Mod `blueprints._call_llm` 模板、行业/路由生成      | `modstore_server/mod_ai_scaffold.py`（`_BLUEPRINTS_HELPER_PREAMBLE`）          |
 | 每员工 Python 生成提示                              | `modstore_server/mod_employee_impl_scaffold.py`                                |
-| 宿主员工 LLM 窄接口                                 | `FHD/app/mod_sdk/mod_employee_llm.py`                                          |
+| 宿主员工 LLM 窄接口                                 | `xc/app/mod_sdk/mod_employee_llm.py`                                          |
 | Mod 全套编排步骤与实现                              | `modstore_server/workbench_api.py`（`_default_steps`、`intent == "mod"` 分支） |
 
 ---

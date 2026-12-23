@@ -57,7 +57,7 @@
       "id": "hex-quality-assessor",
       "area": "craft-workshop",
       "scope_globs": [
-        "FHD/mods/_employees/hex-quality-assessor/**",
+        "xc/mods/_employees/hex-quality-assessor/**",
         "yuangon/craft-workshop/hex-quality-assessor/**",
         "workbench/sessions/*",
         "workbench/validation/*"
@@ -433,7 +433,7 @@
       "scope_globs": [
         "MODstore_deploy/modstore_server/**/production_line*",
         "MODstore_deploy/modstore_server/**/operations*",
-        "FHD/app/**/telemetry/**"
+        "xc/app/**/telemetry/**"
       ],
       "forbidden_globs": [
         "_local_secrets/**"
@@ -484,7 +484,7 @@
       "scope_globs": [
         "MODstore_deploy/modstore_server/**/partner*",
         "MODstore_deploy/modstore_server/**/tenant**",
-        "FHD/app/**/external_crm*"
+        "xc/app/**/external_crm*"
       ],
       "forbidden_globs": [
         "_local_secrets/**",
@@ -501,7 +501,7 @@
       "scope_globs": [
         "MODstore_deploy/modstore_server/**/reconciliation*",
         "MODstore_deploy/java_payment_service/**/Order*",
-        "FHD/app/**/payment*"
+        "xc/app/**/payment*"
       ],
       "forbidden_globs": [
         "_local_secrets/**",
@@ -570,8 +570,8 @@
       "id": "delivery-receipt-officer",
       "area": "platform-core",
       "scope_globs": [
-        "FHD/app/**/ops_closure/**",
-        "FHD/mods/xcagi-workflow-employee-receipt-confirm/**",
+        "xc/app/**/ops_closure/**",
+        "xc/mods/xcagi-workflow-employee-receipt-confirm/**",
         "MODstore_deploy/modstore_server/**/delivery**"
       ],
       "forbidden_globs": [
@@ -589,8 +589,8 @@
       "id": "enterprise-adoption-officer",
       "area": "platform-core",
       "scope_globs": [
-        "FHD/app/**/telemetry/**",
-        "FHD/app/**/crm/**",
+        "xc/app/**/telemetry/**",
+        "xc/app/**/crm/**",
         "MODstore_deploy/modstore_server/**/tenant**"
       ],
       "forbidden_globs": [
@@ -606,14 +606,14 @@
       "id": "fhd-core-maintainer",
       "area": "platform-core",
       "scope_globs": [
-        "FHD/app/**",
-        "FHD/tests/**",
-        "FHD/pyproject.toml",
-        "FHD/alembic/**",
-        "FHD/docs/api/openapi.json",
-        "FHD/config/**",
+        "xc/app/**",
+        "xc/tests/**",
+        "xc/pyproject.toml",
+        "xc/alembic/**",
+        "xc/docs/api/openapi.json",
+        "xc/config/**",
         "packages/xcagi_common/**",
-        "FHD/mods/_employees/fhd-core-maintainer/**",
+        "xc/mods/_employees/fhd-core-maintainer/**",
         "yuangon/platform-core/fhd-core-maintainer/**"
       ],
       "forbidden_globs": [
@@ -644,8 +644,8 @@
         "yuangon/platform-core/github-pr-gatekeeper/**"
       ],
       "forbidden_globs": [
-        "FHD/app/**",
-        "FHD/frontend/src/**",
+        "xc/app/**",
+        "xc/frontend/src/**",
         "MODstore_deploy/modstore_server/models.py",
         "MODstore_deploy/modstore_server/migrations/**",
         "_local_secrets/**"
@@ -694,9 +694,9 @@
       "id": "mobile-android-release-officer",
       "area": "platform-core",
       "scope_globs": [
-        "FHD/mobile-flutter-poc/**",
-        "FHD/.github/workflows/ci-mobile-flutter.yml",
-        "FHD/.github/workflows/release-android.yml",
+        "xc/mobile-flutter-poc/**",
+        "xc/.github/workflows/ci-mobile-flutter.yml",
+        "xc/.github/workflows/release-android.yml",
         "release-apk/**"
       ],
       "forbidden_globs": [
@@ -712,10 +712,10 @@
       "id": "mobile-ios-release-officer",
       "area": "platform-core",
       "scope_globs": [
-        "FHD/mobile-flutter-poc/ios/**",
-        "FHD/mobile-flutter-poc/fastlane/**",
-        "FHD/.github/workflows/release-ios.yml",
-        "FHD/XCAGI/resources/**"
+        "xc/mobile-flutter-poc/ios/**",
+        "xc/mobile-flutter-poc/fastlane/**",
+        "xc/.github/workflows/release-ios.yml",
+        "xc/XCAGI/resources/**"
       ],
       "forbidden_globs": [
         "_local_secrets/**"
@@ -731,7 +731,7 @@
       "area": "platform-core",
       "scope_globs": [
         "mods/**",
-        "FHD/mods/**",
+        "xc/mods/**",
         "eskill-prototype/**",
         "MODstore_deploy/modstore_server/market_files/**",
         "MODstore_deploy/modstore_server/market_files/REGISTRY.json",
@@ -782,13 +782,13 @@
       "id": "top-architect",
       "area": "platform-core",
       "scope_globs": [
-        "FHD/docs/**",
-        "FHD/config/**",
-        "FHD/app/**",
-        "FHD/frontend/src/**",
-        "FHD/mobile-flutter-poc/**",
-        "FHD/mods/_employees/**",
-        "FHD/assets/contracts/openapi.json",
+        "xc/docs/**",
+        "xc/config/**",
+        "xc/app/**",
+        "xc/frontend/src/**",
+        "xc/mobile-flutter-poc/**",
+        "xc/mods/_employees/**",
+        "xc/assets/contracts/openapi.json",
         "scripts/dev/**",
         "docs/**",
         "成都修茈科技有限公司/MODstore_deploy/docs/**",
@@ -822,12 +822,12 @@
       "scope_globs": [
         "customer-service/sessions/**",
         "customer-service/wechat/**",
-        "FHD/mods/_employees/user-customer-service-officer/**",
+        "xc/mods/_employees/user-customer-service-officer/**",
         "yuangon/platform-core/user-customer-service-officer/**"
       ],
       "forbidden_globs": [
-        "FHD/app/**",
-        "FHD/tests/**",
+        "xc/app/**",
+        "xc/tests/**",
         "MODstore_deploy/**",
         "_local_secrets/**",
         "*.env*"
@@ -1096,8 +1096,8 @@
       "area": "server-and-ops",
       "scope_globs": [
         "_archive/**",
-        "FHD/.archive/**",
-        "FHD/docs/reports/LEGACY_CLEANUP_TRACKING.md",
+        "xc/.archive/**",
+        "xc/docs/reports/LEGACY_CLEANUP_TRACKING.md",
         "scripts/cleanup_archive_secrets.py",
         "scripts/build-xcmax-tree-data.py"
       ],

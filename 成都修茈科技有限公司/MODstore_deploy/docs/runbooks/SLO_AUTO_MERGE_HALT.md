@@ -6,8 +6,8 @@
 
 | 工作流                                                | 用途                                                            |
 | ----------------------------------------------------- | --------------------------------------------------------------- |
-| `FHD/.github/workflows/sla-probe.yml`                 | 夜间 `/api/health` 延迟预算（`tests/test_sla_health_probe.py`） |
-| `FHD/.github/workflows/test.yml` → `performance-gate` | PR 上 k6 smoke（advisory）                                      |
+| `xc/.github/workflows/sla-probe.yml`                 | 夜间 `/api/health` 延迟预算（`tests/test_sla_health_probe.py`） |
+| `xc/.github/workflows/test.yml` → `performance-gate` | PR 上 k6 smoke（advisory）                                      |
 
 ## 生产侧（MODstore）
 

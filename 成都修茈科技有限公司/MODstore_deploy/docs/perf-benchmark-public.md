@@ -68,7 +68,7 @@ k6 run perf/full_link_smoke.js
 
 ---
 
-## 2. FHD / XCAGI API 脚本（`FHD/scripts/loadtest`）
+## 2. FHD / XCAGI API 脚本（`xc/scripts/loadtest`）
 
 ### 2.1 路由对齐说明（2026-05-03）
 
@@ -125,7 +125,7 @@ k6 run -e BASE_URL=http://127.0.0.1:8000 scripts/loadtest/stress.js
 
 ```bash
 python MODstore_deploy/perf/local_mock_server.py --port 18000 --latency-ms 5 &
-docker run --rm -v "$(pwd)/FHD/scripts/loadtest:/loadtest:ro" \
+docker run --rm -v "$(pwd)/xc/scripts/loadtest:/loadtest:ro" \
   -e BASE_URL=http://host.docker.internal:18000 \
   grafana/k6:0.54.0 run /loadtest/smoke.js
 ```
@@ -152,4 +152,4 @@ docker run --rm -v "$(pwd)/FHD/scripts/loadtest:/loadtest:ro" \
 - MODstore：`K6_STAGE=smoke` 通过后再按需跑 `step` / `soak`。
 - FHD：`smoke.js` 全绿后再跑 `load.js` / `stress.js`。
 - 将本节以上各表的 N/A/失败率替换为**成功连接**下的 p95/p99、错误率与迭代次数。
-- 同步更新 FHD 仓库内 `docs/reports/capacity-planning.md` 中对应表格（与本文件常见同盘布局：`[../../../FHD/docs/reports/capacity-planning.md](../../../FHD/docs/reports/capacity-planning.md)`；若 FHD 检出位置不同则改用组织内链接）。
+- 同步更新 FHD 仓库内 `docs/reports/capacity-planning.md` 中对应表格（与本文件常见同盘布局：`[../../../xc/docs/reports/capacity-planning.md](../../../xc/docs/reports/capacity-planning.md)`；若 FHD 检出位置不同则改用组织内链接）。

@@ -19,7 +19,7 @@
 
 | 层       | 已有                                                                                                           | 缺口                                                                     |
 | -------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | ------------------------------------ |
-| 订单数据 | Java 支付服务 PostgreSQL；`/api/internal/payment/user-orders` + `/value-evidence`（`X-Internal-Api-Key` 鉴权） | **FHD AI 编排层无客户端调用**（grep `FHD/app` 无 modstore/payment 引用） |
+| 订单数据 | Java 支付服务 PostgreSQL；`/api/internal/payment/user-orders` + `/value-evidence`（`X-Internal-Api-Key` 鉴权） | **FHD AI 编排层无客户端调用**（grep `xc/app` 无 modstore/payment 引用） |
 | 订单事件 | `payment.paid` / `refund.approved                                                                              | rejected                                                                 | failed`/`wallet.balance_changed`（webhook + NeuroBus envelope，见 PAYMENT_CONTRACT §4） | **事件未进入 FHD 编排层的 NeuroBus** |
 | 鉴权     | `X-Internal-Api-Key` / Bearer JWT                                                                              | 无服务端到端密钥配置约定                                                 |
 

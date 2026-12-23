@@ -8,7 +8,7 @@
 
 ## 生产机已采用的做法（119 示例）
 
-1. **Nginx**：在 `/etc/nginx/conf.d/xiu-ci.com.conf` 中，将所有 **MODstore** 相关的 `proxy_pass http://127.0.0.1:8765` 改为 `http://127.0.0.1:9999`（含 `location /api/`、`location /v1/`、`location ^~ /api/realtime/`、`location ~ ^/(api|modstore)/`、`location ^~ /api/xcmax/admin/daily-digests` 等）。**不要**改动仍指向 FHD/XCmax 的 `5099`、`5100` 段。
+1. **Nginx**：在 `/etc/nginx/conf.d/xiu-ci.com.conf` 中，将所有 **MODstore** 相关的 `proxy_pass http://127.0.0.1:8765` 改为 `http://127.0.0.1:9999`（含 `location /api/`、`location /v1/`、`location ^~ /api/realtime/`、`location ~ ^/(api|modstore)/`、`location ^~ /api/xcmax/admin/daily-digests` 等）。**不要**改动仍指向 xc/XCmax 的 `5099`、`5100` 段。
 2. **`nginx -t && systemctl reload nginx`**。
 3. **Docker scheduler**：若与宿主机 systemd 重复调度每日摘要，可停止 scheduler 容器，避免双写另一套库：
    `docker stop modstore_deploy-scheduler-1`  

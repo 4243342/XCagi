@@ -2,7 +2,7 @@
 
 本目录是一次**本地 mock + dockerized k6** 跑出的可复现压测记录，用来证明：
 
-1. `FHD/scripts/loadtest` 与 `MODstore_deploy/perf/full_link_smoke.js` 中的脚本能正常运行并产出真实指标；
+1. `xc/scripts/loadtest` 与 `MODstore_deploy/perf/full_link_smoke.js` 中的脚本能正常运行并产出真实指标；
 2. 已有的 [`docs/perf-benchmark-public.md`](../../../docs/perf-benchmark-public.md) 不再仅是「目标端口无监听 → 100% 失败」的占位结果；
 3. 任何对外或简历中出现的吞吐 / 延迟数字都需要在本目录或上游基线中找到对应记录，否则按「目标，未验证」处理。
 
@@ -25,7 +25,7 @@
 复现命令（`MODstore_deploy` 工作目录）：
 
 ```bash
-python ../FHD/scripts/loadtest/probe.py \
+python ../xc/scripts/loadtest/probe.py \
   --url http://127.0.0.1:18000/api/health \
   --workers 50 --total 1000
 ```
@@ -49,7 +49,7 @@ python ../FHD/scripts/loadtest/probe.py \
 
 ```bash
 docker run --rm \
-  -v "<repo>/FHD/scripts/loadtest:/loadtest:ro" \
+  -v "<repo>/xc/scripts/loadtest:/loadtest:ro" \
   -e BASE_URL=http://host.docker.internal:18000 \
   grafana/k6:0.54.0 run /loadtest/smoke.js
 ```
@@ -74,7 +74,7 @@ docker run --rm \
 
 ```bash
 docker run --rm \
-  -v "<repo>/FHD/scripts/loadtest:/loadtest:ro" \
+  -v "<repo>/xc/scripts/loadtest:/loadtest:ro" \
   -v "<repo>/MODstore_deploy/perf/results/2026-05-04-local-mock:/out" \
   -e BASE_URL=http://host.docker.internal:18000 \
   grafana/k6:0.54.0 run \

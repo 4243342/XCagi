@@ -1,6 +1,6 @@
 # XCAGI 商店桌面壳（历史兼容，不用于稳定版发布）
 
-此目录保留 AI 员工商店 Web 壳兼容代码，但不再承担 XCAGI 稳定版安装包构建或发布。企业桌面稳定版的唯一发布入口是根仓 `Release Desktop`（源文件：`FHD/.github/workflows/release-desktop.yml`，发布文件：`.github/workflows/fhd-release-desktop.yml`）。
+此目录保留 AI 员工商店 Web 壳兼容代码，但不再承担 XCAGI 稳定版安装包构建或发布。企业桌面稳定版的唯一发布入口是根仓 `Release Desktop`（源文件：`xc/.github/workflows/release-desktop.yml`，发布文件：`.github/workflows/fhd-release-desktop.yml`）。
 
 - 精简客户端：Electron 外壳加载 XCAGI 工作台 Web 面（`XCAGI_DESKTOP_URL`，默认 `https://xiu-ci.com/market/`）。
 - 对外稳定产品版本为 `1.0.0.0`，Electron 工具链包版本为 `1.0.0`。
