@@ -67,7 +67,7 @@ ENTRY_BASENAMES = {
     "COMMERCIAL_LICENSE.md",
 }
 
-# 运行时资产前缀（AI 员工运行时、mod 包、生成镜像）。
+# 运行时资产前缀（AI 员工运行时、mod 包、生成镜像，以及发布脚本按日期读取的每日更新日志）。
 PROTECTED_PREFIXES = (
     "xc/mods/",
     "成都修茈科技有限公司/yuangon/",
@@ -75,6 +75,7 @@ PROTECTED_PREFIXES = (
     ".github/",
     "xc/prompts/",
     "xc/resources/",
+    "xc/docs/changelog/",
 )
 
 # 路径段命中即视为运行时资产（prompts/system.md、skills/*.md、runbook.md）。

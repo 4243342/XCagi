@@ -23,8 +23,7 @@ git -C "$root" ls-files --stage -z | (
        [[ "$f" =~ (^|/)\.nm- ]] ||
        [[ "$f" =~ ^(build|dist|xc/frontend/dist|xc/admin-console/dist|xc/templates/(admin-vue-dist|vue-dist|sunbird-vue-dist))(/|$) ]] ||
        [[ "$f" =~ login_out\.json$|\.der$|(^|/)vector_data/.*\.sqlite$ ]] ||
-       { [[ "$f" =~ ^(xc/)?test_reports(/|$) ]] &&
-         [[ "$f" != xc/test_reports/junit-full.xml && "$f" != xc/test_reports/pytest-full-last.txt ]]; } ||
+       [[ "$f" =~ ^(xc/)?test_reports(/|$) ]] ||
        { [[ "$f" =~ (^|/)\.env(\.|$)|(^|/)secret\.yaml$ ]] &&
          [[ "$f" != *.example && "$f" != xc/frontend/.env.generic && "$f" != xc/frontend/.env.minimal ]]; }; then
       printf 'Tracked path that must stay out of Git: %q\n' "$f" >&2

@@ -311,8 +311,6 @@ coverage-behavior.json
 
 # 测试产物（benchmark 运行输出；放行 main 已追踪的 2 个历史产物，避免 source-governance 误报）
 test_reports/*
-!test_reports/junit-full.xml
-!test_reports/pytest-full-last.txt
 
 # .NET build artifacts (IDE-generated; was misdetected as code changes by dispatch pipeline)
 tools/**/obj/

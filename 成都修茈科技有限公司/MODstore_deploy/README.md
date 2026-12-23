@@ -125,7 +125,7 @@ P1/P2 的宿主改动核对原暂存 Git 字节、原 PR 合并及目标提交�
 
 GitHub 安装步骤不接收模型、网关、设备或 GitHub 凭据；使用 `runtime_tools/github_executor_deps` 中的完整性锁执行 `npm ci --ignore-scripts --include=optional`，禁止依赖生命周期脚本留下同用户后台进程。Ubuntu 22.04 x64 直接启动官方 `opencode-linux-x64-baseline@1.19.6` 的原生入口，不运行 npm 包的 postinstall stub；安装后无凭据核对 CLI 版本、固定沙箱及 seccomp、bubblewrap、socat、ripgrep。原 Codex 路径锁定当前已配置的 [openai/codex 0.153.4](https://github.com/openai/codex)（Apache-2.0）；`PARA_CODEX_VERSION` 改动须同时评审并更新对应 manifest 与 lock，版本不符会停止。只有随后的执行步骤注入授权并写入 Codex 配置，OpenCode 仍按获批分配选取凭据。
 
-每个任务使用独立配置、缓存和临时目录，只允许任务目录内的授权写入，网络限于受信网关和 npm 依赖源。只读任务不能写任务目录；原生会话权限拒绝未知工具，交互授权请求自动拒绝。Windows 的固定版沙箱尚不能保持本适配器的模型配置传递与原生会话校验合同，因此设备明确报告 OpenCode 不就绪。客户反馈修复仅在原生 Linux 隔离与 `srt-0.0.83-header-only-platform-v1` 准入同时满足时执行；原 PR repair 保持[凭据迁移边界](../../FHD/docs/autonomy/CREDENTIAL_VAULT_MIGRATION.md)中的暂停，历史完成回执继续只读核对。
+每个任务使用独立配置、缓存和临时目录，只允许任务目录内的授权写入，网络限于受信网关和 npm 依赖源。只读任务不能写任务目录；原生会话权限拒绝未知工具，交互授权请求自动拒绝。Windows 的固定版沙箱尚不能保持本适配器的模型配置传递与原生会话校验合同，因此设备明确报告 OpenCode 不就绪。客户反馈修复仅在原生 Linux 隔离与 `srt-0.0.83-header-only-platform-v1` 准入同时满足时执行；原 PR repair 保持凭据迁移边界中的暂停，历史完成回执继续只读核对。
 
 `opencode_sandbox_controller.mjs` 每任务嵌入一个固定版 SRT 实例，真实 key 捕获后从环境删除；隔离进程只收到无用占位符。官方 `filterRequest` 只允许获批模型的精确 HTTPS `POST /v1/responses` 与 `GET /v1/models`，并仅设置 Authorization 请求头；不启用会替换请求正文的通用 mask。CA 控制目录与任务可读写目录分离，启动模型前验证私钥不可读。发布器另核对 GitHub 执行 artifact 的 digest、原任务、run/source/candidate 身份，每次新增发布动作前重读授权。
 

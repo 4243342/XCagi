@@ -33,6 +33,7 @@
 |------|------|
 | [reports/](reports/) | 阶段性报告与评估；完成态报告见 [reports/_completed/](reports/_completed/)，不覆盖现行规范。 |
 | [证据归档指针](evidence/ARCHIVE_POINTER.md) | 历史原件、清单及独立核验限制；未验证原件不得从主干清退。 |
+| 文档清退归档（2026-12-23） | 29 篇不可达/已废弃文档已移出工作区，原件与 SHA-256 清单见 `~/XCMAX-archives/docs-triage-20261223/`；需要时从 Git 历史或该归档取回。 |
 
 ## 工具与调试脚本说明
 

@@ -1,4 +1,5 @@
 ## Unreleased
+- 清退 29 篇不可达/废弃文档、过期测试报告和临时调试脚本，并修正文档分流规则，避免把发布脚本按日期读取的每日更新日志误列为归档候选。
 - 宿主与桌面端支持把本地 `.xcemp` / `.xcmod` 包直接拖入窗口：松开后弹窗询问是否安装，确认后调用本机上传安装接口并刷新员工与扩展列表，取消则不安装。
 - 修复基准测试六维 LLM 评分因 `DIMENSION_LABELS_ZH` 从错误模块导入而失败（改为从 `employee_six_dimension_report` 导入）。
 - 修复「写入基础记忆与知识库」在未配置 Embedding 时整体失败：基础记忆持久化到 manifest `employee_config_v2.memory.base_memories` 并在员工对话时注入系统提示词；向量索引失败仅作为 warning 展示，不再算写入失败。
