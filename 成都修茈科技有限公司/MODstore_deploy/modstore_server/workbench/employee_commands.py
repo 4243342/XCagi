@@ -626,10 +626,9 @@ async def employee_sync_test(
 ):
     """
     一键同步流程：
-    1. LLM 生成 1-5 级测试任务并执行 + 五维审核
-    2. 通过后发布到 MODstore catalog（/v1/packages）
-    3. 调用宿主 fhd-sandbox-runtime 的 /api/mod-store/install 安装此员工包
-       → 员工出现在宿主「一键托管」面板、「员工工作流管理」页等位置
+    1. 先把当前 manifest/代码刷新为未上架草稿归档（catalog_items / packages.json）
+    2. 执行基准测试与六维评估（执行器优先读目录归档，必须先刷新再测，不能测旧包）
+    3. 配置了宿主地址时调用宿主 /api/mod-store/install 安装此员工包（草稿不上架）
     """
     from modstore_server.employee_bench import generate_bench_tasks, run_and_score_bench
 
@@ -650,6 +649,8 @@ async def employee_sync_test(
     panel_summary = ""
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
         panel_summary = str(rows[0].get("panel_summary") or "").strip()[:400]
+    # 先刷新草稿归档再跑基准，避免执行器读取 catalog 旧版本包导致优化未生效（草稿不上架）
+    saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
     from modstore_server.services.llm import resolve_platform_bench_llm
 
     prov, mdl = resolve_platform_bench_llm()
@@ -687,8 +688,6 @@ async def employee_sync_test(
         )
     _save_bench_record(ports, employee_id, report)
     bench_passed = bool(report.get("passed"))
-    # 自用草稿不因基准分未达标而中断：始终保存为未上架草稿并继续尝试宿主安装
-    saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
     pkg_id, version = saved["pkg_id"], saved["version"]
     fhd_base = _resolve_fhd_base_url(body.fhd_base_url)
     fhd_result = await _install_pack_to_host(fhd_base, pkg_id, version)
