@@ -38,6 +38,8 @@ const props = withDefaults(
     compact?: boolean
     title?: string
     showGradeScale?: boolean
+    showOptimize?: boolean
+    optimizeDisabled?: boolean
   }>(),
   {
     loading: false,
@@ -45,8 +47,14 @@ const props = withDefaults(
     compact: false,
     title: '六维质量评估',
     showGradeScale: true,
+    showOptimize: false,
+    optimizeDisabled: false,
   },
 )
+
+const emit = defineEmits<{
+  (e: 'optimize', key: string): void
+}>()
 
 const chartGeom = computed(() =>
   props.compact ? { cx: 200, cy: 200, rMax: 100, labelRadius: 0 } : { cx: 200, cy: 200, rMax: 118, labelRadius: 36 },
@@ -191,6 +199,15 @@ const hasReport = computed(() => Boolean(props.report?.dimensions))
             <ul v-if="!compact && s.reasons.length" class="wb-six-dim-reasons">
               <li v-for="(r, ri) in s.reasons" :key="ri">{{ r }}</li>
             </ul>
+            <button
+              v-if="showOptimize && !compact"
+              type="button"
+              class="wb-six-dim-optimize-btn"
+              :disabled="optimizeDisabled"
+              @click="emit('optimize', s.key)"
+            >
+              让 AI 优化提分
+            </button>
           </li>
         </ul>
       </div>

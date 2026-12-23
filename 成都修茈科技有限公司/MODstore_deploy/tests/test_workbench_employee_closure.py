@@ -177,6 +177,69 @@ async def test_employee_bench_record_roundtrip(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_employee_bench_optimize_updates_manifest_prompt(tmp_path, monkeypatch):
+    lib = tmp_path / "library"
+    pack = lib / "emp-opt"
+    pack.mkdir(parents=True)
+    manifest = {
+        "id": "emp-opt",
+        "version": "1.2.3",
+        "identity": {"version": "1.2.3"},
+        "name": "售后客服",
+        "description": "处理售后",
+        "employee_config_v2": {
+            "cognition": {"agent": {"system_prompt": "你是售后客服"}},
+            "identity": {"version": "1.2.3"},
+        },
+    }
+    (pack / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    ports = ec.EmployeeCommandPorts(
+        database=lambda: None, library=lambda: lib, materialize=lambda *_a, **_k: True
+    )
+    ec._save_bench_record(
+        ports,
+        "emp-opt",
+        {
+            "passed": False,
+            "overall_score": 55,
+            "six_dimension": {
+                "dimensions": {
+                    "requirement_clarity": {
+                        "score": 52,
+                        "label": "需求理解",
+                        "description": "需求是否被正确理解",
+                        "reasons": ["缺少明确输出格式"],
+                    }
+                }
+            },
+        },
+    )
+
+    from modstore_server.services import llm as llm_services
+
+    monkeypatch.setattr(llm_services, "resolve_platform_bench_llm", lambda: ("litellm", "m"))
+    async def fake_dispatch(*_a, **_k):
+        return {
+            "ok": True,
+            "content": json.dumps(
+                {"improved_prompt": "你是售后客服，输出必须包含处理步骤", "diff_explanation": "补充输出格式"}
+            ),
+        }
+
+    monkeypatch.setattr(llm_services, "chat_dispatch_via_platform_only", fake_dispatch)
+    res = await ec.employee_bench_optimize(
+        "emp-opt", "requirement_clarity", SimpleNamespace(id=7, is_admin=False), ports=ports
+    )
+    assert res["ok"] is True
+    assert res["version"] == "1.2.4"
+    saved = json.loads((pack / "manifest.json").read_text(encoding="utf-8"))
+    assert saved["employee_config_v2"]["cognition"]["agent"]["system_prompt"] == (
+        "你是售后客服，输出必须包含处理步骤"
+    )
+    assert saved["version"] == "1.2.4"
+
+
+@pytest.mark.asyncio
 async def test_employee_bind_knowledge_requires_items(tmp_path, isolated_db):
     lib = tmp_path / "library"
     (lib / "emp-1").mkdir(parents=True)

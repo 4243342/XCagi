@@ -307,6 +307,23 @@
   opacity: 0.85;
 }
 
+.wb-six-dim-optimize-btn {
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: #c084fc;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wb-six-dim-optimize-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .wb-six-dim-panel-foot {
   margin-top: 12px;
   padding-top: 12px;

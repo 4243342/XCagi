@@ -28,6 +28,12 @@ vi.mock('../../api', () => ({
     employeeBindKnowledge: (...args: unknown[]) => bindKnowledge(...args),
     employeeSyncTest: (...args: unknown[]) => syncTest(...args),
     employeeBenchReport: vi.fn().mockResolvedValue({ ok: true, bench: null }),
+    employeeBenchOptimize: vi.fn().mockResolvedValue({
+      ok: true,
+      label: '需求理解',
+      diff_explanation: '补充了边界和输出要求',
+      version: '1.0.1',
+    }),
     llmResolveChatDefault: (...args: unknown[]) => resolveChatDefault(...args),
     llmChat: (...args: unknown[]) => llmChat(...args),
     employeeAiDraftHistory: (...args: unknown[]) => draftHistory(...args),
@@ -434,6 +440,11 @@ describe('SimpleEmployeeMaker', () => {
     await flushPromises()
     expect(syncTest).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.maker-bench').text()).toContain('通过')
+
+    await wrapper.find('.wb-six-dim-optimize-btn').trigger('click')
+    await flushPromises()
+    expect(syncTest).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('.maker-bench').text()).toContain('已按「需求理解」维度优化员工工作说明')
   })
 
   it('shows skipped install when host is not configured', async () => {

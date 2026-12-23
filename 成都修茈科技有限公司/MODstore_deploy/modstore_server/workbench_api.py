@@ -692,6 +692,17 @@ async def employee_bench_report(
     )
 
 
+@router.post("/employee-bench-optimize", summary="按六维评测问题让 AI 优化员工工作说明")
+async def employee_bench_optimize(
+    employee_id: str = Form(...),
+    dimension: str = Form(...),
+    user: User = Depends(_get_current_user),
+):
+    return await employee_commands.employee_bench_optimize(
+        employee_id, dimension, user, ports=_command_ports()
+    )
+
+
 @router.post("/employee-publish", summary="员工包上架到商店目录")
 async def employee_publish(body: EmployeePublishRequest, user: User = Depends(_get_current_user)):
     """

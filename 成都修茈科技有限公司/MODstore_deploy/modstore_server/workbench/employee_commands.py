@@ -125,6 +125,141 @@ def _save_bench_record(ports, employee_id: str, report: dict) -> None:
         pass
 
 
+def _bump_patch_version(version: str) -> str:
+    parts = [p for p in str(version or "").strip().split(".") if p.isdigit()]
+    if len(parts) < 2:
+        return "1.0.1"
+    while len(parts) < 3:
+        parts.append("0")
+    parts[-1] = str(int(parts[-1]) + 1)
+    return ".".join(parts[:3])
+
+
+async def employee_bench_optimize(
+    employee_id: str,
+    dimension: str,
+    user: User = Depends(_get_current_user),
+    *,
+    ports: EmployeeCommandPorts,
+):
+    from modstore_server.services.llm import (
+        chat_dispatch_via_platform_only,
+        resolve_platform_bench_llm,
+    )
+
+    eid = (employee_id or "").strip()
+    dim_key = (dimension or "").strip()
+    if not eid:
+        raise HTTPException(400, "employee_id 不能为空")
+    if not dim_key:
+        raise HTTPException(400, "dimension 不能为空")
+    pack_dir = ports.library() / eid
+    mf_path = pack_dir / "manifest.json"
+    if not mf_path.is_file():
+        raise HTTPException(404, f"员工包不存在: {eid}")
+    record_path = _bench_record_path(ports, eid)
+    report: dict = {}
+    if record_path.is_file():
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            report = (record.get("bench") or {}) if isinstance(record, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            report = {}
+    six = report.get("six_dimension") if isinstance(report.get("six_dimension"), dict) else {}
+    dims = six.get("dimensions") if isinstance(six.get("dimensions"), dict) else {}
+    dim_entry = dims.get(dim_key) if isinstance(dims.get(dim_key), dict) else {}
+    if not dim_entry:
+        raise HTTPException(400, "还没有该维度的基准测试记录，请先运行基准测试")
+    label = str(dim_entry.get("label") or dim_key)
+    score = dim_entry.get("score")
+    description = str(dim_entry.get("description") or "")
+    reasons = [str(r) for r in (dim_entry.get("reasons") or []) if str(r).strip()]
+    raw_mf = json.loads(mf_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_mf, dict):
+        raise HTTPException(500, "manifest.json 结构异常")
+    v2 = _as_dict(raw_mf.get("employee_config_v2"))
+    cog = _as_dict(v2.get("cognition"))
+    agent = _as_dict(cog.get("agent"))
+    current_prompt = str(agent.get("system_prompt") or "").strip()
+    if not current_prompt:
+        current_prompt = f"你是「{raw_mf.get('name') or eid}」，{raw_mf.get('description') or ''}".strip()
+    prov, mdl = resolve_platform_bench_llm()
+    if not prov or not mdl:
+        raise HTTPException(503, "基准测试优化需要平台 LLM 配置")
+    instruction = (
+        f"请提升六维质量评估中「{label}」维度的得分。当前得分 {score} 分。"
+        f"{('维度说明：' + description) if description else ''}"
+        f"{('当前问题：' + '；'.join(reasons[:4])) if reasons else ''}"
+        "请重写员工工作说明（system prompt），针对上述问题补充明确、可执行的规则、步骤、边界与输出要求，保留原有职责与身份设定。"
+    )
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是企业 AI 员工优化助手。根据六维质量评估的问题与建议优化员工的 system prompt。"
+                "只输出 JSON 对象，不要 markdown 围栏："
+                '{"improved_prompt":"优化后的完整 system prompt","diff_explanation":"一句话说明改了什么"}'
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"员工：{raw_mf.get('name') or eid}\n"
+                f"简介：{str(raw_mf.get('description') or '')[:800]}\n"
+                f"当前 system prompt：\n{current_prompt}\n\n{instruction}"
+            ),
+        },
+    ]
+    res = await chat_dispatch_via_platform_only(prov, mdl, messages, max_tokens=2000)
+    if not res.get("ok"):
+        raise HTTPException(502, f"AI 优化失败：{res.get('error') or '模型调用失败'}")
+    raw = str(res.get("content") or "").strip()
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+            raw = "\n".join(lines[1:-1]).strip()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        i, j = raw.find("{"), raw.rfind("}")
+        if i < 0 or j <= i:
+            raise HTTPException(502, "AI 没有返回合法 JSON")
+        try:
+            data = json.loads(raw[i : j + 1])
+        except json.JSONDecodeError as exc:
+            raise HTTPException(502, "AI 返回的优化结果不是合法 JSON") from exc
+    improved = str(data.get("improved_prompt") or "").strip() if isinstance(data, dict) else ""
+    if not improved:
+        raise HTTPException(502, "AI 没有返回优化后的 system prompt")
+    explanation = str(data.get("diff_explanation") or "").strip()[:200] if isinstance(data, dict) else ""
+    agent["system_prompt"] = improved
+    cog["agent"] = agent
+    v2["cognition"] = cog
+    raw_mf["employee_config_v2"] = v2
+    new_version = _bump_patch_version(str(raw_mf.get("version") or ""))
+    if raw_mf.get("version"):
+        raw_mf["version"] = new_version
+    identity = _as_dict(raw_mf.get("identity"))
+    if identity.get("version"):
+        identity["version"] = new_version
+        raw_mf["identity"] = identity
+    v2_identity = _as_dict(v2.get("identity"))
+    if v2_identity.get("version"):
+        v2_identity["version"] = new_version
+        v2["identity"] = v2_identity
+        raw_mf["employee_config_v2"] = v2
+    mf_path.write_text(json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {
+        "ok": True,
+        "employee_id": eid,
+        "dimension": dim_key,
+        "label": label,
+        "improved_prompt": improved,
+        "diff_explanation": explanation,
+        "version": new_version,
+    }
+
+
 async def employee_bench_report(
     employee_id: str = "",
     user: User = Depends(_get_current_user),

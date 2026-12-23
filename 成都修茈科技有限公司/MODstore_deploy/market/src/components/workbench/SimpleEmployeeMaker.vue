@@ -311,8 +311,17 @@
           </div>
           <p v-else class="maker-bench__status">{{ benchStatusText }}</p>
           <p v-if="benchError" class="maker-error" role="alert">{{ benchError }}</p>
+          <p v-if="benchOptimizeNotice" class="maker-bench__optimize-notice">{{ benchOptimizeNotice }}</p>
+          <p v-if="benchOptimizeError" class="maker-error" role="alert">{{ benchOptimizeError }}</p>
           <div v-if="benchReport" class="maker-bench__report">
-            <EmployeeSixDimPanel :report="benchReport" title="" :show-grade-scale="true" />
+            <EmployeeSixDimPanel
+              :report="benchReport"
+              title=""
+              :show-grade-scale="true"
+              :show-optimize="true"
+              :optimize-disabled="benchRunning || Boolean(benchOptimizingKey)"
+              @optimize="optimizeDimension"
+            />
           </div>
           <p v-else-if="benchTested && !benchRunning" class="maker-hint">
             本次基准测试未返回六维评估报告{{ benchLlmError ? `（${benchLlmError}）` : '' }}。
@@ -776,6 +785,9 @@ const benchTested = ref(false)
 const benchError = ref('')
 const benchLlmError = ref('')
 const benchReport = ref<SixDimensionReport | null>(null)
+const benchOptimizingKey = ref('')
+const benchOptimizeNotice = ref('')
+const benchOptimizeError = ref('')
 const benchElapsed = ref(0)
 let benchTimer: ReturnType<typeof setInterval> | null = null
 
@@ -801,6 +813,9 @@ function startBenchTimer() {
 }
 
 const benchStatusText = computed(() => {
+  if (benchOptimizingKey.value) {
+    return `AI 正在根据评测问题优化「${benchOptimizingKey.value}」维度的工作说明，随后自动重新评测…`
+  }
   if (benchRunning.value) {
     return `正在生成测试任务、执行评分并进行六维评估（通常 30 秒–3 分钟），已耗时 ${benchElapsed.value}s，请保持页面打开，完成后自动展示报告…`
   }
@@ -820,6 +835,9 @@ function resetBenchmark() {
   benchLlmError.value = ''
   benchReport.value = null
   benchElapsed.value = 0
+  benchOptimizingKey.value = ''
+  benchOptimizeNotice.value = ''
+  benchOptimizeError.value = ''
 }
 
 function resetOnboarding() {
@@ -992,6 +1010,27 @@ function retryBenchmark() {
   const id = onboardEmployeeId.value
   if (!id || benchRunning.value) return
   void runBenchmarkStep(id)
+}
+
+async function optimizeDimension(dimensionKey: string) {
+  const id = onboardEmployeeId.value
+  if (!id || benchRunning.value || benchOptimizingKey.value) return
+  benchOptimizingKey.value = dimensionKey
+  benchOptimizeError.value = ''
+  benchOptimizeNotice.value = ''
+  try {
+    const res = (await api.employeeBenchOptimize(id, dimensionKey)) as
+      | { label?: string; diff_explanation?: string; version?: string }
+      | undefined
+    const label = String(res?.label || dimensionKey)
+    const diff = String(res?.diff_explanation || '').trim()
+    benchOptimizeNotice.value = `已按「${label}」维度优化员工工作说明${diff ? `：${diff}` : ''}${res?.version ? `（v${res.version}）` : ''}，正在重新评测…`
+    await runBenchmarkStep(id)
+  } catch (e: unknown) {
+    benchOptimizeError.value = `AI 优化失败：${errTextOf(e)}`
+  } finally {
+    benchOptimizingKey.value = ''
+  }
 }
 
 function onPublished(modId: string) {
@@ -2039,16 +2078,122 @@ async function confirmMemories() {
 
 .maker-bench__report {
   margin-top: 0.65rem;
-  padding: 16px;
-  border-radius: 12px;
-  background: #15171c;
-  color: #e8eaed;
-  --wb-text: #e8eaed;
-  --wb-panel-bg: #15171c;
 }
 
 .maker-bench__report :deep(.wb-six-dim-panel) {
-  color: #e8eaed;
+  color: var(--maker-text);
+}
+
+.maker-bench__report :deep(.wb-six-dim-item),
+.maker-bench__report :deep(.wb-six-dim-chip) {
+  background: var(--maker-card-bg);
+  border-color: var(--maker-card-border);
+}
+
+.maker-bench__report :deep(.wb-six-dim-item--low),
+.maker-bench__report :deep(.wb-six-dim-chip--low) {
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.maker-bench__report :deep(.wb-six-dim-chip-label) {
+  color: var(--maker-text);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grid),
+.maker-bench__report :deep(.wb-six-dim-axis) {
+  stroke: rgba(0, 0, 0, 0.14);
+}
+
+.maker-bench__report :deep(.wb-six-dim-fill) {
+  fill: rgba(108, 99, 255, 0.2);
+}
+
+.maker-bench__report :deep(.wb-six-dim-stroke) {
+  stroke: #6c63ff;
+}
+
+.maker-bench__report :deep(.wb-six-dim-vertex) {
+  fill: #6c63ff;
+}
+
+.maker-bench__report :deep(.wb-six-dim-label) {
+  fill: var(--maker-text-2, #4b5563);
+}
+
+.maker-bench__report :deep(.wb-six-dim-score) {
+  fill: #6c63ff;
+}
+
+.maker-bench__report :deep(.wb-six-dim-item-score),
+.maker-bench__report :deep(.wb-six-dim-chip-score) {
+  color: #6c63ff;
+}
+
+.maker-bench__report :deep(.wb-six-dim-item-desc),
+.maker-bench__report :deep(.wb-six-dim-reasons),
+.maker-bench__report :deep(.wb-six-dim-pipe),
+.maker-bench__report :deep(.wb-six-dim-scale) {
+  opacity: 1;
+  color: var(--maker-text-2, #4b5563);
+}
+
+.maker-bench__report :deep(.wb-six-dim-panel-foot) {
+  border-top-color: var(--maker-card-border);
+}
+
+.maker-bench__report :deep(.wb-six-dim-optimize-btn) {
+  color: var(--maker-accent, #4f46e5);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grade--a) {
+  background: rgba(34, 197, 94, 0.15);
+  color: #15803d;
+  border-color: rgba(34, 197, 94, 0.4);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grade--b) {
+  background: rgba(59, 130, 246, 0.14);
+  color: #1d4ed8;
+  border-color: rgba(59, 130, 246, 0.38);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grade--p) {
+  background: rgba(20, 184, 166, 0.14);
+  color: #0f766e;
+  border-color: rgba(20, 184, 166, 0.36);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grade--c) {
+  background: rgba(234, 179, 8, 0.16);
+  color: #a16207;
+  border-color: rgba(234, 179, 8, 0.4);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grade--d) {
+  background: rgba(249, 115, 22, 0.14);
+  color: #c2410c;
+  border-color: rgba(249, 115, 22, 0.38);
+}
+
+.maker-bench__report :deep(.wb-six-dim-grade--f),
+.maker-bench__report :deep(.wb-six-dim-grade--g) {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.maker-bench__report :deep(.wb-six-dim-pass) {
+  color: #15803d;
+}
+
+.maker-bench__report :deep(.wb-six-dim-fail) {
+  color: #b91c1c;
+}
+
+.maker-bench__optimize-notice {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--maker-accent, #4f46e5);
 }
 
 .maker-bench__running {

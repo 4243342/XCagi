@@ -3,6 +3,16 @@ import { req, authHeaders } from './shared'
 export const workbenchEmployee = {
   employeeBenchReport: (employeeId: string) =>
     req(`/api/workbench/employee-bench-report?employee_id=${encodeURIComponent(employeeId)}`),
+  employeeBenchOptimize: (employeeId: string, dimension: string) => {
+    const form = new FormData()
+    form.append('employee_id', employeeId)
+    form.append('dimension', dimension)
+    return req('/api/workbench/employee-bench-optimize', {
+      method: 'POST',
+      body: form,
+      timeoutMs: 600_000,
+    })
+  },
   employeeBenchTest: (employeeId: string, provider?: string, model?: string) =>
     req('/api/workbench/employee-bench-test', {
       method: 'POST',
