@@ -120,7 +120,7 @@ async def employee_save_impl(
     ref_warnings: List[str] = []
     sf_ref = ports.database()
     with sf_ref() as db_ref:
-        commerce = employee_commerce(db_ref, pack_id, user)
+        commerce = employee_commerce(db_ref, pack_id, user, allow_restricted=True)
         try:
             from modstore_server.employee_pack_workflow_bundle import (
                 embed_workflow_bundles_in_manifest,

@@ -178,9 +178,11 @@ def _deactivate_catalog_employee(employee_id: str) -> bool:
     """
     sf = get_session_factory()
     with sf() as session:
+        # 只自动停用当前公开在售的员工；草稿/未上架包的测试失败不应改写下架状态
         query = session.query(CatalogItem).filter(
             CatalogItem.artifact == "employee_pack",
             CatalogItem.pkg_id == str(employee_id),
+            CatalogItem.is_public.is_(True),
         )
         if hasattr(CatalogItem, "is_active"):
             query = query.filter(CatalogItem.is_active.is_(True))
@@ -190,6 +192,8 @@ def _deactivate_catalog_employee(employee_id: str) -> bool:
         for r in rows:
             if hasattr(r, "is_active"):
                 r.is_active = False
+            if hasattr(r, "is_public"):
+                r.is_public = False
             if hasattr(r, "compliance_status"):
                 r.compliance_status = "delisted"
             if hasattr(r, "delist_reason"):

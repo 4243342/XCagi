@@ -267,3 +267,76 @@ def test_llm_catalog_merge_accepts_dict_entries(monkeypatch):
         "gpt-4o",
         "gpt-5",
     ]
+
+
+def test_health_deactivate_only_affects_public_listings(fresh_db):
+    from modstore_server.employee_health_scan import _deactivate_catalog_employee
+
+    sf = models.get_session_factory()
+    with sf() as session:
+        uid = _add_user(session)
+        session.add_all(
+            [
+                models.CatalogItem(
+                    pkg_id="draft-worker",
+                    name="草稿员工",
+                    version="1.0.0",
+                    price=0,
+                    artifact="employee_pack",
+                    is_public=False,
+                    compliance_status="draft",
+                    author_id=uid,
+                ),
+                models.CatalogItem(
+                    pkg_id="public-worker",
+                    name="在售员工",
+                    version="1.0.0",
+                    price=0,
+                    artifact="employee_pack",
+                    is_public=True,
+                    compliance_status="approved",
+                    author_id=uid,
+                ),
+            ]
+        )
+        session.commit()
+
+    assert _deactivate_catalog_employee("draft-worker") is False
+    assert _deactivate_catalog_employee("public-worker") is True
+
+    with sf() as session:
+        draft = session.query(models.CatalogItem).filter_by(pkg_id="draft-worker").first()
+        pub = session.query(models.CatalogItem).filter_by(pkg_id="public-worker").first()
+        assert draft.compliance_status == "draft" and draft.is_public is False
+        assert pub.compliance_status == "delisted" and pub.is_public is False
+
+
+def test_draft_commerce_allows_delisted_but_listing_blocks(fresh_db):
+    from fastapi import HTTPException
+
+    from modstore_server.workbench.catalog import employee_commerce
+
+    sf = models.get_session_factory()
+    with sf() as session:
+        uid = _add_user(session)
+        session.add(
+            models.CatalogItem(
+                pkg_id="delisted-draft",
+                name="下架员工",
+                version="1.0.0",
+                price=0,
+                artifact="employee_pack",
+                is_public=False,
+                compliance_status="delisted",
+                author_id=uid,
+            )
+        )
+        session.commit()
+        user = session.get(models.User, uid)
+
+        info = employee_commerce(session, "delisted-draft", user, allow_restricted=True)
+        assert info == {"mode": "free", "price": 0.0}
+
+        with pytest.raises(HTTPException) as exc:
+            employee_commerce(session, "delisted-draft", user)
+        assert exc.value.status_code == 409

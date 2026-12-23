@@ -372,7 +372,13 @@ def _publish_pack(
     pkg_id = str(raw_mf.get("id") or pack_dir.name).strip() or pack_dir.name
     sf = ports.database()
     with sf() as db:
-        commerce = employee_commerce(db, pkg_id, user, body.price)
+        commerce = employee_commerce(
+            db,
+            pkg_id,
+            user,
+            body.price,
+            allow_restricted=not isinstance(body, EmployeePublishRequest),
+        )
     (pack_dir / "manifest.json").write_text(
         json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
