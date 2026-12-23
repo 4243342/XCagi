@@ -239,6 +239,70 @@ async def test_employee_bench_optimize_updates_manifest_prompt(tmp_path, monkeyp
     assert saved["version"] == "1.2.4"
 
 
+def test_extract_json_object_handles_fences_and_braces_in_text():
+    assert ec._extract_json_object('```json\n{"improved_prompt": "a}b {c", "diff_explanation": "d"}\n```') == {
+        "improved_prompt": "a}b {c",
+        "diff_explanation": "d",
+    }
+    assert ec._extract_json_object('说明：{"improved_prompt":"新说明","diff_explanation":"x"}\n以上') == {
+        "improved_prompt": "新说明",
+        "diff_explanation": "x",
+    }
+    assert ec._extract_json_object('{"improved_prompt": "被截断') is None
+    assert ec._extract_json_object("") is None
+
+
+@pytest.mark.asyncio
+async def test_employee_bench_optimize_retries_on_truncated_output(tmp_path, monkeypatch):
+    lib = tmp_path / "library"
+    pack = lib / "emp-retry"
+    pack.mkdir(parents=True)
+    (pack / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "emp-retry",
+                "version": "1.0.9",
+                "name": "客服",
+                "employee_config_v2": {"cognition": {"agent": {"system_prompt": "旧说明"}}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    ports = ec.EmployeeCommandPorts(
+        database=lambda: None, library=lambda: lib, materialize=lambda *_a, **_k: True
+    )
+    ec._save_bench_record(
+        ports,
+        "emp-retry",
+        {"six_dimension": {"dimensions": {"domain_delivery": {"score": 40, "label": "领域交付"}}}},
+    )
+
+    from modstore_server.services import llm as llm_services
+
+    monkeypatch.setattr(llm_services, "resolve_platform_bench_llm", lambda: ("litellm", "m"))
+    calls = []
+
+    async def fake_dispatch(*_a, max_tokens=None, **_k):
+        calls.append(max_tokens)
+        if len(calls) == 1:
+            return {"ok": True, "content": '{"improved_prompt":"未闭合', "finish_reason": "length"}
+        return {
+            "ok": True,
+            "content": "```json\n" + json.dumps({"improved_prompt": "新说明", "diff_explanation": "重写"}, ensure_ascii=False) + "\n```",
+            "finish_reason": "stop",
+        }
+
+    monkeypatch.setattr(llm_services, "chat_dispatch_via_platform_only", fake_dispatch)
+    res = await ec.employee_bench_optimize(
+        "emp-retry", "domain_delivery", SimpleNamespace(id=7, is_admin=False), ports=ports
+    )
+    assert res["ok"] is True
+    assert res["improved_prompt"] == "新说明"
+    assert res["version"] == "1.1.0"
+    assert calls == [6000, 8000]
+
+
 @pytest.mark.asyncio
 async def test_employee_bind_knowledge_requires_items(tmp_path, isolated_db):
     lib = tmp_path / "library"
