@@ -74,6 +74,11 @@ describe('modStore api full surface', () => {
       json: async () => ({ success: false, detail: 'bad' }),
     } as Response)
     await expect(modStore.uploadModPackage(f)).rejects.toThrow('bad')
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: false, message: '员工包 demo 安装失败原因' }),
+    } as Response)
+    await expect(modStore.uploadModPackage(f)).rejects.toThrow('员工包 demo 安装失败原因')
   })
 
   it('installMod string and object variants', async () => {

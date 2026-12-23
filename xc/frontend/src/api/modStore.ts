@@ -190,7 +190,7 @@ export async function uploadModPackage(file: File, activate: boolean = false): P
   const data = await response.json()
 
   if (!data.success) {
-    throw new Error(data.detail || data.error || '上传失败')
+    throw new Error(data.detail || data.error || data.message || '上传失败')
   }
 
   return data

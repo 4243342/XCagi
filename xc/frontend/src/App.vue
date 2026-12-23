@@ -3,6 +3,7 @@ import DesktopWorkspaceSwitch from '@/components/shell/DesktopWorkspaceSwitch.vu
 import MainLayout from './components/MainLayout.vue'
 import LegacyFloatPanels from '@/components/shell/LegacyFloatPanels.vue'
 import AppGlobalProviders from '@/components/shell/AppGlobalProviders.vue'
+import PackDropInstall from '@/components/shell/PackDropInstall.vue'
 import VirtualCursorOverlay from '@/components/aiopen/VirtualCursorOverlay.vue'
 import RouteFallbackPanel from '@/components/shell/RouteFallbackPanel.vue'
 import RouteErrorBoundary from '@/components/shell/RouteErrorBoundary.vue'
@@ -140,6 +141,7 @@ const routeReadinessHandlers = computed(() => {
     :class="{ 'is-ready': appReady || hideChrome, 'app-shell--bare': hideChrome }">
     <LegacyFloatPanels v-if="!hideChrome" />
     <AppGlobalProviders :show-lan-gate="!isAdminConsoleSpa()" />
+    <PackDropInstall />
     <VirtualCursorOverlay />
 
     <router-view v-if="hideChrome" />
