@@ -149,6 +149,23 @@ def resolve_employee_tools(
     return get_workflow_tool_registry(runtime_context, **_employee_scope(manifest, config))
 
 
+def resolve_employee_chat_tools(
+    employee_id: str,
+    manifest: dict[str, Any],
+    config: dict[str, Any],
+    runtime_context: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Interactive chat gets only tools explicitly declared by the pack, read-only."""
+    allow = _explicit_allowlist(config, manifest)
+    if not allow:
+        return []
+    from app.application.tools.workflow import get_workflow_tool_registry
+
+    return get_workflow_tool_registry(
+        runtime_context, allowed_tools=allow, read_only=True, exclude_tools={"employee"}
+    )
+
+
 def catalog_action_names(registry, manifest, config) -> list[str]:
     from app.application.tools.registered_capabilities import scoped_registry
 
@@ -167,7 +184,12 @@ def employee_tool_names(
     return catalog_action_names(workflow_registry(dict(runtime_context or {})), manifest, config)
 
 
-__all__ = ["employee_tool_names", "is_read_only", "resolve_employee_tools"]
+__all__ = [
+    "employee_tool_names",
+    "is_read_only",
+    "resolve_employee_chat_tools",
+    "resolve_employee_tools",
+]
 
 
 def store_employee_denial(

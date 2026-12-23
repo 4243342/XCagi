@@ -189,3 +189,23 @@ def test_pack_action_restriction_is_preserved_for_admin_actor(trusted_actor):
         {"tools": ["customers"]},
         actor.context,
     ) == ["customers.query"]
+
+
+def test_chat_tools_require_explicit_allowlist_and_readonly(trusted_actor):
+    actor = trusted_actor(role="admin", tier="admin")
+    assert ts.resolve_employee_chat_tools("e", {}, {}, actor.context) == []
+    assert ts.resolve_employee_chat_tools("e", {"tools": []}, {}, actor.context) == []
+    tools = ts.resolve_employee_chat_tools(
+        "e",
+        {},
+        {"tools": ["dataset_rag.query", "dataset_rag.ingest_document", "customers.export"]},
+        actor.context,
+    )
+    assert len(tools) == 1
+    actions = {
+        (branch["properties"]["tool_id"]["enum"][0], branch["properties"]["action"]["enum"][0])
+        for branch in tools[0]["function"]["parameters"]["anyOf"]
+    }
+    assert ("dataset_rag", "query") in actions
+    assert ("dataset_rag", "ingest_document") not in actions
+    assert ("customers", "export") not in actions
