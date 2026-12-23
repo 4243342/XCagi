@@ -712,18 +712,24 @@ async def employee_publish(body: EmployeePublishRequest, user: User = Depends(_g
     return await employee_commands.employee_publish(body, user, ports=_command_ports())
 
 
-@router.post("/employee-sync-test", summary="员工同步测试：bench→发布→推送到宿主安装")
+@router.post("/employee-sync-test", summary="员工同步测试：bench→保存草稿（未上架）→推送到宿主安装")
 async def employee_sync_test(
     body: EmployeeSyncTestRequest, user: User = Depends(_get_current_user)
 ):
     """
     一键同步流程：
     1. LLM 生成 1-5 级测试任务并执行 + 五维审核
-    2. 通过后发布到 MODstore catalog（/v1/packages）
-    3. 调用宿主 fhd-sandbox-runtime 的 /api/mod-store/install 安装此员工包
-       → 员工出现在宿主「一键托管」面板、「员工工作流管理」页等位置
+    2. 保存到草稿库（未上架；基准分未达标只作提示，不阻挡自用）
+    3. 配置了宿主地址时调用宿主 /api/mod-store/install 安装并激活此员工包
     """
     return await employee_commands.employee_sync_test(body, user, ports=_command_ports())
+
+
+@router.post("/employee-push-host", summary="保存为未上架草稿并推送到桌面宿主安装（不跑基准）")
+async def employee_push_host(
+    body: EmployeeSyncTestRequest, user: User = Depends(_get_current_user)
+):
+    return await employee_commands.employee_push_host(body, user, ports=_command_ports())
 
 
 @router.post(

@@ -57,6 +57,15 @@ export const workbenchEmployee = {
     }
     return res.blob()
   },
+  employeePushHost: (employeeId: string, fhdBaseUrl?: string) =>
+    req('/api/workbench/employee-push-host', {
+      method: 'POST',
+      body: JSON.stringify({
+        employee_id: employeeId,
+        fhd_base_url: fhdBaseUrl || null,
+      }),
+      timeoutMs: 180_000,
+    }),
   employeeSyncTest: (employeeId: string, fhdBaseUrl?: string, provider?: string, model?: string) =>
     req('/api/workbench/employee-sync-test', {
       method: 'POST',

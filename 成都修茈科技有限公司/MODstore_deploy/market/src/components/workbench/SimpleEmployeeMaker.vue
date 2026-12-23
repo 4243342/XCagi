@@ -327,6 +327,40 @@
             本次基准测试未返回六维评估报告{{ benchLlmError ? `（${benchLlmError}）` : '' }}。
           </p>
         </template>
+        <div class="maker-bench__local">
+          <strong class="maker-bench__local-title">本机自用（不上架市场）</strong>
+          <p class="maker-hint">
+            草稿默认只在你的账号草稿库与桌面宿主内使用，不会出现在公开市场；基准分数仅供参考，不阻挡本机自用。
+          </p>
+          <label class="maker-bench__local-label" for="maker-host-base-url">桌面宿主地址</label>
+          <input
+            id="maker-host-base-url"
+            v-model="hostBaseUrl"
+            type="text"
+            class="maker-bench__host-input"
+            placeholder="如 http://电脑IP:端口（留空则使用服务端 FHD_BASE_URL）"
+          >
+          <div class="maker-bench__local-actions">
+            <button
+              type="button"
+              class="btn btn-primary maker-bench__push"
+              :disabled="pushingHost || !onboardEmployeeId"
+              @click="pushToHost"
+            >
+              {{ pushingHost ? '正在推送…' : '保存并推送到本机宿主' }}
+            </button>
+            <button
+              type="button"
+              class="btn maker-secondary-btn maker-bench__export"
+              :disabled="exportingPack"
+              @click="downloadPack"
+            >
+              {{ exportingPack ? '打包下载中…' : '下载员工包 (.xcemp)' }}
+            </button>
+          </div>
+          <p v-if="localUseNotice" class="maker-bench__optimize-notice">{{ localUseNotice }}</p>
+          <p v-if="localUseError" class="maker-error" role="alert">{{ localUseError }}</p>
+        </div>
       </div>
     </div>
 
@@ -788,6 +822,11 @@ const benchReport = ref<SixDimensionReport | null>(null)
 const benchOptimizingKey = ref('')
 const benchOptimizeNotice = ref('')
 const benchOptimizeError = ref('')
+const hostBaseUrl = ref('')
+const pushingHost = ref(false)
+const exportingPack = ref(false)
+const localUseNotice = ref('')
+const localUseError = ref('')
 const benchElapsed = ref(0)
 let benchTimer: ReturnType<typeof setInterval> | null = null
 
@@ -947,7 +986,7 @@ async function runBenchmarkStep(id: string) {
   patchOnboardStep('publish', { status: 'pending', detail: '' })
   patchOnboardStep('install', { status: 'pending', detail: '' })
   try {
-    const res = (await api.employeeSyncTest(id, '')) as
+    const res = (await api.employeeSyncTest(id, hostBaseUrl.value.trim())) as
       | {
           ok?: boolean
           stage?: string
@@ -970,9 +1009,12 @@ async function runBenchmarkStep(id: string) {
       benchError.value = res?.reason || '基准测试未通过'
       patchOnboardStep('bench', { status: 'error', detail: benchError.value })
     } else {
+      const passed = bench?.passed !== false
       patchOnboardStep('bench', {
         status: 'done',
-        detail: `通过${typeof bench?.overall_score === 'number' ? ` · ${bench.overall_score.toFixed(1)} 分` : ''}`,
+        detail: passed
+          ? `通过${typeof bench?.overall_score === 'number' ? ` · ${bench.overall_score.toFixed(1)} 分` : ''}`
+          : `未达参考线 · ${typeof bench?.overall_score === 'number' ? bench.overall_score.toFixed(1) : '-'} 分（仅参考，不阻挡自用）`,
       })
       patchOnboardStep('publish', {
         status: 'done',
@@ -991,7 +1033,7 @@ async function runBenchmarkStep(id: string) {
       }
       onboardSummary.value = install?.ok
         ? '草稿已保存并完成测试（未上架市场）。'
-        : '草稿已保存并通过测试（未上架市场，宿主安装待处理）。'
+        : `草稿已保存${passed ? '并通过测试' : '（基准分未达参考线，仅作提示）'}（未上架市场，宿主安装待处理）。`
     }
     benchTested.value = true
   } catch (e: unknown) {
@@ -1010,6 +1052,70 @@ function retryBenchmark() {
   const id = onboardEmployeeId.value
   if (!id || benchRunning.value) return
   void runBenchmarkStep(id)
+}
+
+async function pushToHost() {
+  const id = onboardEmployeeId.value
+  if (!id || pushingHost.value) return
+  pushingHost.value = true
+  localUseNotice.value = ''
+  localUseError.value = ''
+  try {
+    const res = (await api.employeePushHost(id, hostBaseUrl.value.trim())) as
+      | {
+          pkg_id?: string
+          version?: string
+          host_install?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }
+        }
+      | undefined
+    const install = res?.host_install
+    patchOnboardStep('publish', {
+      status: 'done',
+      detail: `${res?.pkg_id || id}${res?.version ? ` v${res.version}` : ''}（自用草稿，未上架）`,
+    })
+    if (install?.ok) {
+      localUseNotice.value = `已推送到本机宿主并激活（草稿${res?.version ? ` v${res.version}` : ''}，未上架市场）。`
+      patchOnboardStep('install', { status: 'done', detail: '已安装并激活' })
+    } else {
+      localUseError.value = `草稿已保存（未上架），但宿主安装失败：${install?.reason || install?.error || '未知错误'}`
+      patchOnboardStep('install', { status: 'error', detail: localUseError.value })
+    }
+  } catch (e: unknown) {
+    localUseError.value = `推送到宿主失败：${errTextOf(e)}`
+  } finally {
+    pushingHost.value = false
+  }
+}
+
+async function downloadPack() {
+  const mf = store.employeeDraftStatus.manifest as Record<string, unknown> | null
+  const id = onboardEmployeeId.value
+  if (!mf) {
+    localUseError.value = '未找到当前员工草稿 manifest，请先打开员工草稿再导出。'
+    return
+  }
+  if (exportingPack.value) return
+  exportingPack.value = true
+  localUseNotice.value = ''
+  localUseError.value = ''
+  try {
+    const blob = await api.employeeExportZip(mf, id || undefined, { standalone: false })
+    const ver = String(mf.version || '1.0.0')
+    const filename = `${id || String(mf.id || 'employee')}-v${ver}.xcemp`
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    localUseNotice.value = `已下载 ${filename}，可在桌面端本地导入使用（无需上架市场）。`
+  } catch (e: unknown) {
+    localUseError.value = `导出员工包失败：${errTextOf(e)}`
+  } finally {
+    exportingPack.value = false
+  }
 }
 
 async function optimizeDimension(dimensionKey: string) {
@@ -2074,6 +2180,42 @@ async function confirmMemories() {
   font-size: 13px;
   color: var(--maker-text-2);
   line-height: 1.5;
+}
+
+.maker-bench__local {
+  margin-top: 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--maker-card-border, #e5e7eb);
+  border-radius: 12px;
+  background: var(--maker-card-bg, #fff);
+}
+
+.maker-bench__local-title {
+  font-size: 14px;
+  color: var(--maker-text, #111827);
+}
+
+.maker-bench__local-label {
+  display: block;
+  margin: 0.5rem 0 0.3rem;
+  font-size: 12px;
+  color: var(--maker-text-2, #6b7280);
+}
+
+.maker-bench__host-input {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--maker-card-border, #d1d5db);
+  border-radius: 8px;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.maker-bench__local-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.65rem;
 }
 
 .maker-bench__report {
