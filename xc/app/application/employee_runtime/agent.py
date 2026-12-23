@@ -75,6 +75,25 @@ class EmployeeAgent:
             logger.debug("build agent tools denied", exc_info=True)
             return []
 
+    def _build_chat_tools(
+        self,
+        manifest: dict[str, Any],
+        config: dict[str, Any],
+        runtime_context: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Interactive chat only receives explicitly declared read-only tools."""
+        try:
+            from app.application.employee_runtime.tool_scope import (
+                resolve_employee_chat_tools,
+            )
+
+            return resolve_employee_chat_tools(
+                self.employee_id, manifest, config, runtime_context
+            )
+        except RECOVERABLE_ERRORS:
+            logger.debug("build chat tools denied", exc_info=True)
+            return []
+
     def _build_agent_gate(
         self,
         manifest: dict[str, Any],
@@ -173,10 +192,7 @@ class EmployeeAgent:
 
     # ---- 系统提示词注入记忆 ----
     @staticmethod
-    def _augment_config_with_memory(
-        config: dict[str, Any], mem_ctx: MemoryContext
-    ) -> dict[str, Any]:
-        suffix = mem_ctx.as_system_suffix()
+    def _append_system_suffix(config: dict[str, Any], suffix: str) -> dict[str, Any]:
         if not suffix:
             return config
         import copy
@@ -194,8 +210,36 @@ class EmployeeAgent:
         agent["system_prompt"] = (base + "\n\n" + suffix) if base else suffix
         return new_cfg
 
-    @staticmethod
-    def _augment_config_with_persona(config: dict[str, Any], user_id: int) -> dict[str, Any]:
+    @classmethod
+    def _augment_config_with_memory(
+        cls, config: dict[str, Any], mem_ctx: MemoryContext
+    ) -> dict[str, Any]:
+        return cls._append_system_suffix(config, mem_ctx.as_system_suffix())
+
+    @classmethod
+    def _augment_config_with_knowledge(
+        cls,
+        config: dict[str, Any],
+        manifest: dict[str, Any],
+        task: str,
+        employee_id: str,
+        runtime_context: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        from app.application.employee_runtime.knowledge_context import (
+            employee_knowledge_context,
+        )
+
+        try:
+            suffix = employee_knowledge_context(
+                employee_id, manifest, task, runtime_context
+            )
+        except RECOVERABLE_ERRORS:
+            logger.debug("employee knowledge recall skipped", exc_info=True)
+            return config
+        return cls._append_system_suffix(config, suffix)
+
+    @classmethod
+    def _augment_config_with_persona(cls, config: dict[str, Any], user_id: int) -> dict[str, Any]:
         """按 SSOT(小C+平台员工共享 Persona)给员工 system_prompt 附加用户人格风格段。
 
         只取「怎么说话」(四轴风格),保留员工自身岗位身份。fail-safe:无风格则原样返回。
@@ -205,21 +249,7 @@ class EmployeeAgent:
         style = persona_style_for_user(user_id)
         if not style:
             return config
-        import copy
-
-        new_cfg = copy.deepcopy(config)
-        cog = new_cfg.get("cognition")
-        if not isinstance(cog, dict):
-            cog = {}
-            new_cfg["cognition"] = cog
-        agent = cog.get("agent")
-        if not isinstance(agent, dict):
-            agent = {}
-            cog["agent"] = agent
-        base = str(agent.get("system_prompt") or "")
-        suffix = "对当前用户的沟通风格：" + style
-        agent["system_prompt"] = (base + "\n\n" + suffix) if base else suffix
-        return new_cfg
+        return cls._append_system_suffix(config, "对当前用户的沟通风格：" + style)
 
     @staticmethod
     def _summarize(result: dict[str, Any]) -> str:
@@ -640,6 +670,9 @@ class EmployeeAgent:
             )
             config = self._augment_config_with_memory(config, mem_ctx)
             config = self._augment_config_with_persona(config, user_id)
+            config = self._augment_config_with_knowledge(
+                config, manifest, task, employee_id, trusted_context
+            )
 
             build_employee_context(employee_id, payload)
             perceived = self._perceive(config, payload)
@@ -695,6 +728,8 @@ class EmployeeAgent:
 
             agent_tools = (
                 []
+                if context_reply
+                else self._build_chat_tools(manifest, config, trusted_context)
                 if reply_only
                 else self._build_agent_tools(manifest, config, trusted_context)
                 if defer_cognition
@@ -719,7 +754,7 @@ class EmployeeAgent:
                     reasoning,
                     task,
                     employee_id,
-                    tools=[],
+                    tools=agent_tools or [],
                     workspace_root=workspace_root,
                     gate=agent_gate,
                     runtime_context=trusted_context,
