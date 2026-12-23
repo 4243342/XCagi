@@ -67,6 +67,7 @@
   }
 
   function resumeTemplate(item, detail) {
+    const cert = core.CERTIFICATIONS && core.CERTIFICATIONS[item.pkgId];
     const capabilities = Array.isArray(detail.capabilities)
       ? detail.capabilities.map((entry) => entry && entry.label).filter((label, index, arr) => label && arr.indexOf(label) === index)
       : [];
@@ -101,6 +102,7 @@
               <div><dt>License</dt><dd>${esc(item.licenseLabel)} use</dd></div>
               <div><dt>Price</dt><dd>${esc(item.priceLabel)}</dd></div>
               <div><dt>Purchase</dt><dd>Buyout license</dd></div>
+              ${cert ? `<div><dt>Certification</dt><dd>${esc(cert.name)}</dd></div>` : ''}
               <div><dt>Est. usage</dt><dd>≈ ${esc(item.estimate.tokensLabel)} tokens / month</dd></div>
               <div><dt>Ref. cost</dt><dd>≈ ${esc(item.estimate.costUsdLabel)}/mo (${esc(item.estimate.costCnyLabel)}/mo)</dd></div>
               <div><dt>Industry</dt><dd>${esc(item.industryLabel)}</dd></div>
@@ -142,6 +144,20 @@
             <div class="resume-section-title">${sectionIcon('skills')}<h2>Core capabilities</h2></div>
             ${capabilityHtml}
           </section>
+
+          ${cert ? `<section class="resume-section">
+            <div class="resume-section-title">${sectionIcon('verify')}<h2>Certification &amp; exam result</h2></div>
+            <div class="resume-meta-row">
+              <strong>${esc(cert.name)}</strong>
+              <span lang="zh-CN">${esc(cert.nameZh)}</span>
+              <span>${esc(cert.exam)}</span>
+            </div>
+            <dl class="resume-certs">
+              ${cert.results.map((result) => `<div><dt>${esc(result.subject)}:</dt><dd>${esc(result.score)} raw score · ${esc(result.scaled)} / 100 scaled</dd></div>`).join('')}
+              <div><dt>Pass reference:</dt><dd>${esc(cert.passLine)} / 100 in both subjects</dd></div>
+            </dl>
+            <p class="resume-note">${esc(cert.summary)}</p>
+          </section>` : ''}
 
           <section class="resume-section">
             <div class="resume-section-title">${sectionIcon('record')}<h2>Marketplace record</h2></div>

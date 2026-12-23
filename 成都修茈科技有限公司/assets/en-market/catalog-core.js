@@ -297,11 +297,26 @@
     };
   }
 
+  const CERTIFICATIONS = {
+    'xc-smart-accountant': {
+      name: 'AI Junior Accountant Certification',
+      nameZh: 'AI初级会计认证',
+      exam: '2026 Junior Accounting Professional Qualification Exam (both subjects)',
+      results: [
+        { subject: 'Junior Accounting Practice', score: '32 / 35', scaled: '91.4' },
+        { subject: 'Economic Law Basics', score: '33 / 38', scaled: '86.8' }
+      ],
+      passLine: '60',
+      summary: 'Independent answers to both real exam papers; both subjects scored above the 60-point pass reference line. The raw answer sheet is available for verification.'
+    }
+  };
+
   window.XCAGICatalog = {
     EN_SUMMARIES,
     CATEGORY_LABELS,
     CATEGORY_ORDER,
     LICENSE_LABELS,
+    CERTIFICATIONS,
     USAGE_NOTE,
     englishTitle,
     categoryFor,
