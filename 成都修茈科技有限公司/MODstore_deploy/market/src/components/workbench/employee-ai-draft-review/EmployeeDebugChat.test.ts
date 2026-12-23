@@ -106,41 +106,11 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.text()).toContain('当前是调试预览，员工不能调用工具或读取工作区文件')
   })
 
-  it('让 AI 修改模式更新工作说明并保存草稿', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          improved_prompt: '你是售后小美，回答不超过 3 句；超过 500 元退款必须转人工。',
-          diff_explanation: '已补充退款转人工规则并限制回答长度',
-        }),
-        { status: 200 },
-      ),
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    const saveManifest = vi.fn().mockResolvedValue({ ok: true, version: '1.0.6' })
-    const wrapper = mount(EmployeeDebugChat, {
-      props: { draft: makeDraft(), saveManifest },
-    })
-
-    const modes = wrapper.findAll('.emp-debug__mode')
-    await modes[1]?.trigger('click')
-    await wrapper.find('.emp-debug__input').setValue('超过 500 元退款必须转人工')
-    await wrapper.find('.emp-debug__send').trigger('click')
-    await flushPromises()
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/workbench/employee-ai/refine-prompt',
-      expect.objectContaining({ method: 'POST' }),
-    )
-    const call = fetchMock.mock.calls[0] as unknown[]
-    const body = JSON.parse(String((call[1] as RequestInit).body))
-    expect(body.current_prompt).toContain('你是售后小美')
-    expect(body.instruction).toBe('超过 500 元退款必须转人工')
-    expect(wrapper.emitted('update-system-prompt')?.[0]?.[0]).toContain('超过 500 元退款必须转人工')
-    expect(saveManifest).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('已补充退款转人工规则并限制回答长度')
-    expect(wrapper.text()).toContain('已更新员工工作说明并保存草稿（v1.0.6）')
-    expect(body.role_context).toContain('退款查询')
+  it('调试空间只保留试用员工，不再提供让 AI 修改模式', async () => {
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    expect(wrapper.findAll('.emp-debug__mode')).toHaveLength(1)
+    expect(wrapper.text()).toContain('试用员工')
+    expect(wrapper.text()).not.toContain('让 AI 修改')
   })
 
   it('返回草稿按钮触发 back 事件', async () => {
