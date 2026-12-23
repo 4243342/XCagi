@@ -131,8 +131,12 @@ def _bump_patch_version(version: str) -> str:
         return "1.0.1"
     while len(parts) < 3:
         parts.append("0")
-    parts[-1] = str(int(parts[-1]) + 1)
-    return ".".join(parts[:3])
+    patch = int(parts[2]) + 1
+    minor = int(parts[1])
+    if patch >= 10:
+        minor += 1
+        patch = 0
+    return f"{int(parts[0])}.{minor}.{patch}"
 
 
 async def employee_bench_optimize(

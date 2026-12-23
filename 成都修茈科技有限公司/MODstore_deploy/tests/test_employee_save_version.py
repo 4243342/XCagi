@@ -8,10 +8,19 @@ from modstore_server.workbench import employee_packages as ep
 
 def test_bump_and_next_writable_version():
     assert ep._bump_patch_version("1.0.0") == "1.0.1"
-    assert ep._bump_patch_version("v2.3.9") == "2.3.10"
+    assert ep._bump_patch_version("1.0.9") == "1.1.0"
+    assert ep._bump_patch_version("v2.3.9") == "2.4.0"
     assert ep._bump_patch_version("draft-x") == "1.0.0"
     assert ep._next_writable_version("1.0.0", {"1.0.0"}) == "1.0.1"
     assert ep._next_writable_version("1.0.0", {"1.0.0", "1.0.1"}) == "1.0.2"
+
+
+def test_bench_optimize_version_carry():
+    from modstore_server.workbench.employee_commands import _bump_patch_version
+
+    assert _bump_patch_version("1.0.0") == "1.0.1"
+    assert _bump_patch_version("1.0.9") == "1.1.0"
+    assert _bump_patch_version("1.0.24") == "1.1.0"
 
 
 def test_ensure_writable_version_bumps_only_on_content_change(tmp_path, monkeypatch):

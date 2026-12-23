@@ -39,7 +39,12 @@ def _bump_patch_version(version: str) -> str:
 
     m = _re.match(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", (version or "").strip())
     if m:
-        return f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(3)) + 1}"
+        patch = int(m.group(3)) + 1
+        minor = int(m.group(2))
+        if patch >= 10:
+            minor += 1
+            patch = 0
+        return f"{int(m.group(1))}.{minor}.{patch}"
     return "1.0.0"
 
 
