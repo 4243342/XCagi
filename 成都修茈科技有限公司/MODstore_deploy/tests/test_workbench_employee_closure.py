@@ -109,6 +109,53 @@ async def test_employee_bind_knowledge_writes_manifest_and_docs(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_employee_bind_knowledge_persists_memories_when_embedding_unavailable(
+    tmp_path, monkeypatch, isolated_db
+):
+    lib = tmp_path / "library"
+    pack = lib / "emp-mem"
+    pack.mkdir(parents=True)
+    manifest = {
+        "id": "emp-mem",
+        "employee_config_v2": {"cognition": {"agent": {"system_prompt": "你是顾问"}}},
+    }
+    (pack / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    async def failing_upload_document(**_kwargs):
+        raise HTTPException(503, "知识库向量服务不可用：未配置可用 Embedding Key")
+
+    import modstore_server.knowledge_v2_documents as kb_docs
+
+    monkeypatch.setattr(kb_docs, "upload_document", failing_upload_document)
+
+    ports = ec.EmployeeCommandPorts(
+        database=isolated_db.get_session_factory,
+        library=lambda: lib,
+        materialize=lambda *_a, **_k: True,
+    )
+
+    res = await ec.employee_bind_knowledge(
+        "emp-mem",
+        json.dumps([{"title": "退款转人工", "category": "规则", "content": "超过 500 元必须转人工"}]),
+        [],
+        SimpleNamespace(id=7, is_admin=False),
+        ports=ports,
+    )
+    assert res["ok"] is True
+    assert res["failed"] == []
+    assert res["written"] == {"memories": 1, "files": 0}
+    assert res["warnings"] and "Embedding Key" in res["warnings"][0]["error"]
+
+    saved = json.loads((pack / "manifest.json").read_text(encoding="utf-8"))
+    v2 = saved["employee_config_v2"]
+    assert v2["memory"]["base_memories"] == [
+        {"title": "退款转人工", "category": "规则", "content": "超过 500 元必须转人工"}
+    ]
+    assert v2["metadata"]["base_memory_count"] == 1
+    assert v2["cognition"]["knowledge"]["enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_employee_bind_knowledge_requires_items(tmp_path, isolated_db):
     lib = tmp_path / "library"
     (lib / "emp-1").mkdir(parents=True)

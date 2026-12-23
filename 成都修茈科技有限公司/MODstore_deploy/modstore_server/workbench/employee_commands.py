@@ -387,8 +387,9 @@ async def employee_bind_knowledge(
     def _service_unavailable(err: Exception) -> HTTPException:
         return HTTPException(503, f"知识库向量服务不可用：{err}")
 
-    written = {"memories": 0, "files": 0}
+    written = {"memories": len(memories), "files": 0}
     failed: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     for idx, mem in enumerate(memories, start=1):
         body = f"# {mem['title']}\n分类：{mem['category']}\n\n{mem['content']}\n".encode("utf-8")
         stem = (
@@ -407,11 +408,10 @@ async def employee_bind_knowledge(
                 can_admin=_can_admin,
                 service_unavailable=_service_unavailable,
             )
-            written["memories"] += 1
         except HTTPException as exc:
-            failed.append({"name": mem["title"], "error": str(exc.detail)[:200]})
+            warnings.append({"name": mem["title"], "error": str(exc.detail)[:200]})
         except RECOVERABLE_ERRORS as exc:
-            failed.append({"name": mem["title"], "error": str(exc)[:200]})
+            warnings.append({"name": mem["title"], "error": str(exc)[:200]})
     for up in uploads:
         name = up.filename or "upload"
         try:
@@ -454,6 +454,9 @@ async def employee_bind_knowledge(
     meta["base_memory_count"] = len(memories)
     meta["knowledge_collection_id"] = coll_id
     v2["metadata"] = meta
+    memory_cfg = _as_dict(v2.get("memory"))
+    memory_cfg["base_memories"] = memories
+    v2["memory"] = memory_cfg
     raw_mf["employee_config_v2"] = v2
     manifest_path.write_text(
         json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -465,5 +468,6 @@ async def employee_bind_knowledge(
         "collection_name": coll_name,
         "written": written,
         "failed": failed,
+        "warnings": warnings,
         "manifest_bound": True,
     }

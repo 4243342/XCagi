@@ -718,9 +718,11 @@ async function runOnboarding(employeeId: string) {
               ok?: boolean
               written?: { memories?: number; files?: number }
               failed?: Array<{ name?: string; error?: string }>
+              warnings?: Array<{ name?: string; error?: string }>
             }
           | undefined
         const failed = res?.failed || []
+        const warnings = res?.warnings || []
         const writtenMemories = res?.written?.memories ?? (failed.length ? 0 : memories.length)
         const writtenFiles = res?.written?.files ?? (failed.length ? 0 : memFiles.length)
         if (failed.length) {
@@ -735,9 +737,12 @@ async function runOnboarding(employeeId: string) {
             detail: `已写入 记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个；${failed.length} 项未写入（${names}${more}）：${reason}`,
           })
         } else {
+          const warnText = warnings.length
+            ? `；向量索引未建立（${String(warnings.find((x) => x.error)?.error || '向量服务不可用')}），基础记忆已随员工配置写入并在回答时注入`
+            : ''
           patchOnboardStep('knowledge', {
             status: res?.ok === false ? 'error' : 'done',
-            detail: `记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个`,
+            detail: `记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个${warnText}`,
           })
         }
       } catch (e: unknown) {

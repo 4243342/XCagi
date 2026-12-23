@@ -590,9 +590,11 @@ def _memory_real(
 ) -> _facade().Dict[str, _facade().Any]:
     mem_cfg = _facade()._get_section(config, "memory")
     employee_id = ctx["employee_id"]
+    base_memories = mem_cfg.get("base_memories")
     result: _facade().Dict[str, _facade().Any] = {
         "session": {"employee_id": employee_id},
         "long_term": None,
+        "base_memories": base_memories if isinstance(base_memories, list) else [],
     }
     short_term_cfg = mem_cfg.get("short_term") or {}
     if short_term_cfg.get("enabled", True):
@@ -767,6 +769,22 @@ async def _cognition_real(
             max_tokens,
             int(role_route.get("budget", {}).get("output_tokens") or max_tokens),
         )
+    base_memories = memory.get("base_memories") if isinstance(memory, dict) else None
+    if isinstance(base_memories, list) and base_memories:
+        memory_lines = []
+        for item in base_memories:
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            title = str(item.get("title") or "基础记忆").strip()
+            category = str(item.get("category") or "事实").strip()
+            memory_lines.append(f"- [{category}] {title}：{content}")
+        if memory_lines:
+            system_prompt = (
+                f"{system_prompt.rstrip()}\n\n【基础记忆】\n" + "\n".join(memory_lines)
+            )
     messages = [{"role": "system", "content": system_prompt}]
     p_cfg = _facade()._get_section(config, "perception")
     vis_cfg = p_cfg.get("vision") if isinstance(p_cfg.get("vision"), dict) else {}
