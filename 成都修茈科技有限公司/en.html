@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>XCAGI — Hire AI teammates, not another tool</title>
-  <meta name="description" content="Browse AI employees for order follow-up, customer support, inventory, finance and recruiting. Inspect each workflow, review access guardrails, and try a sample task before you deploy.">
+  <meta name="description" content="Browse live approved AI employees from the XCAGI marketplace for manufacturing, quality, supply chain, finance and office workflows. Inspect real listings, versions and licenses before you install.">
   <meta name="robots" content="index,follow">
   <meta name="theme-color" content="#f6f8fc">
   <link rel="canonical" href="https://xiu-ci.com/en.html">
@@ -14,7 +14,7 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:site_name" content="XCAGI">
   <meta property="og:title" content="XCAGI — Hire AI teammates, not another tool">
-  <meta property="og:description" content="A marketplace of configurable AI employees with clear workflows, access guardrails and sample tasks.">
+  <meta property="og:description" content="Search live AI employee listings from the XCAGI marketplace, inspect what each one does, and open the full listing to install.">
   <meta property="og:url" content="https://xiu-ci.com/en.html">
   <link rel="stylesheet" href="assets/en-market/market.css">
   <script type="application/ld+json">
@@ -25,34 +25,34 @@
     "mainEntity": [
       {
         "@type": "Question",
-        "name": "What is an AI employee?",
+        "name": "Are these real AI employees?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "An AI employee is a configurable teammate built around a specific job — such as order follow-up or customer support — with defined tools, workflow steps and human approval points."
+          "text": "Yes. This page reads live approved AI employee listings from the public XCAGI marketplace catalog API, including listing titles, descriptions, versions, licenses, publishers and capability tags. English display titles and summaries are localized on this page; some original listing fields may still appear in Chinese until translated."
         }
       },
       {
         "@type": "Question",
-        "name": "Is the preview roster already live in my workspace?",
+        "name": "Can I install an AI employee from this page?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. The 100 profiles on this page are an early-access preview catalog. Pilots are scoped with our team and deployed inside your XCAGI host with the tools and permissions you approve."
+          "text": "Each card links to the real listing in the XCAGI marketplace workspace, where you can sign in, review the full listing, and download or install it. English-speaking teams can also request a pilot and we will help scope deployment on your XCAGI host."
         }
       },
       {
         "@type": "Question",
-        "name": "What does 'approval before sending' mean?",
+        "name": "What does the Approved label mean?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "The AI employee can read approved data and prepare drafts or recommendations, but it waits for a person to approve before sending messages or changing external records. Read-only profiles prepare analysis without taking external actions."
+          "text": "Approved means the listing is publicly published in the XCAGI marketplace catalog after review. Installing it into your workspace still requires your own authorization of tools and permissions."
         }
       },
       {
         "@type": "Question",
-        "name": "Can I try a task before requesting a pilot?",
+        "name": "Why are some capability labels in Chinese?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Every profile has a scripted sample-task preview that runs locally in your browser with sample data. No company data is uploaded and no external action is taken."
+          "text": "The marketplace catalog is still being localized. This page translates listing titles and summaries into English, while capability tags returned by the API may remain in the publisher's original language for now."
         }
       }
     ]
@@ -92,54 +92,57 @@
     <section class="hero">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <span class="eyebrow"><span class="eyebrow-dot"></span>AI employee marketplace · preview roster</span>
+          <span class="eyebrow"><span class="eyebrow-dot"></span>AI employee marketplace · live catalog</span>
           <h1>Hire an AI teammate,<br><span class="grad">not another tool.</span></h1>
-          <p class="hero-lead">Browse AI employees for order follow-up, customer support, inventory, finance and recruiting. See how each one works, try a sample task, then bring it into your workspace with clear guardrails.</p>
+          <p class="hero-lead">Browse live, approved AI employees from the XCAGI marketplace for manufacturing, quality, supply chain, finance and office workflows. Filter real listings, inspect what each one does, and open the full listing to install.</p>
 
           <form class="hero-search" id="heroSearch" role="search">
             <svg class="search-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
             <label class="sr-only" for="heroQuery">Search AI employees</label>
-            <input id="heroQuery" type="search" placeholder="What do you need done? Try “unpaid orders”" autocomplete="off">
+            <input id="heroQuery" type="search" placeholder="What do you need done? Try “quality” or “inventory”" autocomplete="off">
             <button class="btn btn-primary" type="submit">Find teammates</button>
           </form>
 
           <div class="quick-searches" aria-label="Popular searches">
             <span>Popular:</span>
-            <button type="button" data-search="unpaid orders">Unpaid orders</button>
-            <button type="button" data-search="customer support">Customer support</button>
-            <button type="button" data-search="stock">Stock alerts</button>
-            <button type="button" data-search="invoice">Invoice matching</button>
-            <button type="button" data-search="recruiting">Recruiting</button>
+            <button type="button" data-search="inventory">Inventory</button>
+            <button type="button" data-search="quality">Quality</button>
+            <button type="button" data-search="maintenance">Maintenance</button>
+            <button type="button" data-search="report">Reports</button>
+            <button type="button" data-search="documents">Documents</button>
+            <button type="button" data-search="customer">Customer support</button>
           </div>
 
-          <ul class="hero-proof" aria-label="Marketplace facts">
-            <li><strong>100</strong><span>preview profiles</span></li>
-            <li><strong>5</strong><span>job families</span></li>
-            <li><strong>Human approval</strong><span>before external actions</span></li>
+          <ul class="hero-proof" aria-label="Live marketplace facts">
+            <li><strong id="statListings">—</strong><span>live listings</span></li>
+            <li><strong id="statCategories">—</strong><span>job families</span></li>
+            <li><strong id="statReviewed">—</strong><span>approved listings</span></li>
           </ul>
         </div>
 
-        <div class="hero-visual" aria-label="Sample AI team">
+        <div class="hero-visual" aria-label="Featured AI employees">
           <div class="hero-board">
             <div class="board-head">
               <span class="status-dot"></span>
-              Sample AI team
-              <span class="board-tag">Preview roster</span>
+              Featured AI employees
+              <span class="board-tag">Live catalog</span>
             </div>
-            <div class="board-list" id="heroRoster"></div>
+            <div class="board-list" id="heroRoster">
+              <div class="board-empty">Loading live listings…</div>
+            </div>
             <div class="board-foot">
               <span aria-hidden="true">✦</span>
-              Every profile is a configurable starting point.
+              Synced from the live XCAGI marketplace catalog.
             </div>
           </div>
           <div class="float-card">
-            <img src="assets/en-market/avatars/avatar-001.jpg" width="40" height="40" alt="" />
+            <img id="floatAvatar" src="assets/en-market/avatars/avatar-001.jpg" width="40" height="40" alt="" />
             <div>
-              <strong>Waiting for your approval</strong>
-              <span>Mia drafted payment reminders</span>
+              <strong id="floatTitle">Live marketplace listing</strong>
+              <span id="floatMeta">Loading catalog details…</span>
             </div>
           </div>
-          <div class="float-pill">Sample task ready</div>
+          <div class="float-pill">Live API</div>
         </div>
       </div>
     </section>
@@ -148,11 +151,11 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <span class="eyebrow">Browse the roster</span>
+            <span class="eyebrow">Live marketplace</span>
             <h2>Find your next AI teammate</h2>
-            <p>Filter by job, tools and guardrails. Open any profile to see the workflow, what it can access, and a sample task.</p>
+            <p>Search and filter approved AI employees from the live XCAGI marketplace. Open a listing to inspect what it does, its publisher and license, then continue to install in the marketplace workspace.</p>
           </div>
-          <div class="catalog-note"><span class="dot"></span>Preview catalog · 100 configurable profiles</div>
+          <div class="catalog-note"><span class="dot"></span><span id="catalogNote">Loading live catalog…</span></div>
         </div>
 
         <div class="market-layout">
@@ -164,48 +167,22 @@
 
             <div class="filter-group">
               <h4>Job family</h4>
-              <div class="role-list" id="roleFilters"></div>
+              <div class="role-list" id="categoryFilters"></div>
             </div>
 
             <div class="filter-group">
-              <h4>Availability</h4>
-              <div class="check-list">
-                <label class="check-row">
-                  <input type="checkbox" data-facet="availability" value="pilot">
-                  <span class="check-ui"></span>
-                  <span>Pilot open</span>
-                  <em>80</em>
-                </label>
-                <label class="check-row">
-                  <input type="checkbox" data-facet="availability" value="preview">
-                  <span class="check-ui"></span>
-                  <span>In preview</span>
-                  <em>20</em>
-                </label>
-              </div>
+              <h4>Price</h4>
+              <div class="check-list" id="priceFilters"></div>
             </div>
 
             <div class="filter-group">
-              <h4>Access style</h4>
-              <div class="check-list">
-                <label class="check-row">
-                  <input type="checkbox" data-facet="access" value="approval">
-                  <span class="check-ui"></span>
-                  <span>Approval before sending</span>
-                  <em>75</em>
-                </label>
-                <label class="check-row">
-                  <input type="checkbox" data-facet="access" value="read-only">
-                  <span class="check-ui"></span>
-                  <span>Read-only analysis</span>
-                  <em>25</em>
-                </label>
-              </div>
+              <h4>Industry</h4>
+              <div class="check-list" id="industryFilters"></div>
             </div>
 
             <div class="filter-group">
-              <h4>Tools</h4>
-              <div class="check-list" id="toolFilters"></div>
+              <h4>License</h4>
+              <div class="check-list" id="licenseFilters"></div>
             </div>
 
             <div class="filter-group filter-shortlist">
@@ -229,30 +206,47 @@
             <div class="market-toolbar">
               <div class="toolbar-left">
                 <button class="btn btn-secondary mobile-filter-btn" id="mobileFilterBtn" type="button" aria-expanded="false" aria-controls="filters">Filters</button>
-                <p class="result-count" id="resultCount" aria-live="polite">Showing 12 of 100 AI employees</p>
+                <p class="result-count" id="resultCount" aria-live="polite">Loading live AI employees…</p>
               </div>
               <div class="toolbar-right">
                 <label class="sr-only" for="sortSelect">Sort AI employees</label>
                 <select id="sortSelect">
                   <option value="recommended">Recommended</option>
                   <option value="name">Name A–Z</option>
-                  <option value="role">Job family</option>
+                  <option value="category">Job family</option>
                 </select>
               </div>
             </div>
 
             <div class="active-chips" id="activeChips"></div>
-            <div class="employee-grid" id="employeeGrid"></div>
+
+            <div class="empty-state loading-state" id="loadingState">
+              <div class="loading-orb" aria-hidden="true"></div>
+              <h3>Loading live AI employees</h3>
+              <p>Fetching approved listings from the XCAGI marketplace catalog…</p>
+            </div>
+
+            <div class="empty-state" id="errorState" hidden>
+              <img src="assets/en-market/avatars/avatar-004.jpg" width="82" height="82" alt="" />
+              <h3>Live catalog is temporarily unavailable</h3>
+              <p id="errorMessage">We could not reach the XCAGI marketplace catalog. Please retry or contact our team.</p>
+              <div class="empty-actions">
+                <button class="btn btn-primary" id="retryCatalog" type="button">Retry live catalog</button>
+                <a class="btn btn-secondary" href="mailto:support@xiu-ci.com">Contact our team</a>
+              </div>
+            </div>
+
+            <div class="employee-grid" id="employeeGrid" hidden></div>
 
             <div class="empty-state" id="emptyState" hidden>
               <img src="assets/en-market/avatars/avatar-002.jpg" width="82" height="82" alt="" />
               <h3>No AI employees match those filters</h3>
-              <p>Try clearing a filter or describe the work you need — we can scope a custom AI employee for your team.</p>
+              <p>Try clearing a filter or searching for another workflow. You can also describe the work you need and we can scope a custom AI employee.</p>
               <button class="btn btn-primary" id="emptyClear" type="button">Clear all filters</button>
             </div>
 
             <div class="load-more-wrap">
-              <button class="btn btn-secondary" id="loadMore" type="button">Show more AI employees</button>
+              <button class="btn btn-secondary" id="loadMore" type="button" hidden>Show more AI employees</button>
             </div>
           </div>
         </div>
@@ -264,35 +258,35 @@
         <div class="section-head">
           <div>
             <span class="eyebrow">How hiring works</span>
-            <h2>From job description to teammate in four steps</h2>
-            <p>Start with a defined workflow, not a blank prompt. Every AI employee is scoped before it touches your tools.</p>
+            <h2>From live listing to installed teammate</h2>
+            <p>Start with a real listing from the XCAGI marketplace, inspect its scope and license, then install it into your workspace.</p>
           </div>
         </div>
         <div class="steps-grid">
           <article class="step-card">
             <div class="step-num">01</div>
-            <h3>Describe the job</h3>
-            <p>Search by outcome — follow up on unpaid orders, triage support tickets or reconcile invoices.</p>
+            <h3>Search live listings</h3>
+            <p>Filter approved AI employees by job family, industry, price and license. Every card is loaded from the public catalog API.</p>
           </article>
           <article class="step-card">
             <div class="step-num">02</div>
-            <h3>Inspect the profile</h3>
-            <p>Review workflow steps, tools, data access and where a human must approve an action.</p>
+            <h3>Inspect the listing</h3>
+            <p>Review the description, version, publisher, capabilities and scope before deciding whether it fits the work.</p>
           </article>
           <article class="step-card">
             <div class="step-num">03</div>
-            <h3>Try a sample task</h3>
-            <p>Run a scripted preview to see the shape of the output before discussing a real pilot.</p>
+            <h3>Open in the workspace</h3>
+            <p>Each listing links to its real page in the XCAGI marketplace, where sign-in, checkout, download and install live.</p>
           </article>
           <article class="step-card">
             <div class="step-num">04</div>
-            <h3>Hire to your workspace</h3>
-            <p>We scope a pilot, connect approved tools inside your XCAGI host, and start with approval gates on.</p>
+            <h3>Deploy with guardrails</h3>
+            <p>Install into your XCAGI host, scope the tools it can use and keep human approval on before external actions.</p>
           </article>
         </div>
         <div class="guardrail-banner">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.8 8.1-7 10-4.2-1.9-7-5.4-7-10V6l7-3z"/><path d="M9.5 12l1.8 1.8 3.4-3.4"/></svg>
-          Guardrails are part of the job description: read access is scoped, drafts wait for approval, and every action is logged.
+          Listings and counts on this page are read live from the XCAGI marketplace catalog. Installation and tool authorization happen inside your XCAGI workspace.
         </div>
       </div>
     </section>
@@ -306,7 +300,7 @@
             <p>Package a workflow, tools and guardrails into an AI employee profile. Submit it for review, get discovered by teams hiring for the job, and earn a share of paid sales under your publishing agreement.</p>
             <div class="builders-actions">
               <a class="btn btn-primary" href="mailto:support@xiu-ci.com?subject=Apply%20to%20publish%20an%20AI%20employee">Apply to publish</a>
-              <a class="btn btn-secondary" href="#employees">Browse the roster</a>
+              <a class="btn btn-secondary" href="#employees">Browse live listings</a>
             </div>
           </div>
           <div class="builder-points">
@@ -337,28 +331,28 @@
         </div>
         <div class="faq-list">
           <details open>
-            <summary>What is an AI employee?</summary>
-            <p>An AI employee is a configurable teammate built around a specific job — such as order follow-up or customer support — with defined tools, workflow steps and human approval points. It is more structured than a generic chatbot and more focused than a full automation platform.</p>
+            <summary>Are these real AI employees?</summary>
+            <p>Yes. This page reads live approved AI employee listings from the public XCAGI marketplace catalog API. Names, descriptions, versions, licenses, publishers, counts and capability tags come from that catalog. English display titles and summaries are localized on this page; some original listing fields may still appear in Chinese until translated.</p>
           </details>
           <details>
-            <summary>Is the preview roster already live in my workspace?</summary>
-            <p>No. The 100 profiles on this page are an early-access preview catalog. Pilots are scoped with our team and deployed inside your XCAGI host with the tools and permissions you approve. We do not claim install counts or performance scores until they come from real runs.</p>
+            <summary>Can I install an AI employee from this page?</summary>
+            <p>Every listing links to its real page in the XCAGI marketplace workspace, where you can sign in, review the full listing, and download or install it. English-speaking teams can also request a pilot and we will help scope deployment on your XCAGI host.</p>
           </details>
           <details>
-            <summary>What does “approval before sending” mean?</summary>
-            <p>The AI employee can read approved data and prepare drafts or recommendations, but it waits for a person to approve before sending messages or changing external records. Read-only profiles prepare analysis and summaries without taking external actions.</p>
+            <summary>What does the Approved label mean?</summary>
+            <p>Approved means the listing is publicly published in the XCAGI marketplace catalog after review. Installing it into your workspace still requires your own authorization of tools and permissions.</p>
           </details>
           <details>
-            <summary>Can I try a task before requesting a pilot?</summary>
-            <p>Yes. Every profile has a scripted sample-task preview that runs locally in your browser with sample data. No company data is uploaded and no external action is taken. A real pilot connects approved tools inside your host.</p>
+            <summary>Why are some capability labels in Chinese?</summary>
+            <p>The marketplace catalog is still being localized. This page translates listing titles and summaries into English, while capability tags returned by the API may remain in the publisher’s original language for now.</p>
           </details>
           <details>
             <summary>How do deployment and billing work?</summary>
-            <p>Pilots run on your XCAGI host and are scoped around the tools and workflows you want to cover. Pricing depends on the role, deployment model and support level; we confirm the scope and terms with you directly before any paid deployment begins.</p>
+            <p>Installation and checkout are handled in the XCAGI marketplace workspace; free listings show Free, and paid listings show their listed price. For team-wide deployment, we confirm the scope, support level and terms with you before any paid rollout begins.</p>
           </details>
           <details>
-            <summary>Is this marketplace fully in English?</summary>
-            <p>This marketplace experience, profile previews and sample tasks are in English. The installer, workspace and some product documentation are still being localized; during a pilot we work with you in English to set up and verify the deployment.</p>
+            <summary>Is the full product localized in English?</summary>
+            <p>This marketplace view is in English and reads live catalog data. The installer, workspace, checkout and some listing content are still being localized; during a pilot we work with you in English to set up and verify the deployment.</p>
           </details>
         </div>
       </div>
@@ -376,7 +370,7 @@
               <span class="brand-sub">AI employee marketplace</span>
             </span>
           </a>
-          <p>Hire configurable AI teammates with clear workflows and human approval. Built by XiuCi Technology.</p>
+          <p>Browse live AI employees from the XCAGI marketplace with clear workflows and human approval. Built by XiuCi Technology.</p>
         </div>
         <div class="footer-links">
           <a href="#employees">AI employees</a>
@@ -389,7 +383,7 @@
         </div>
       </div>
       <div class="footer-bottom">
-        <span>© 2026 XiuCi Technology. Preview catalog — pilots are scoped with our team.</span>
+        <span>© 2026 XiuCi Technology. Live catalog view — data from the XCAGI public marketplace API.</span>
         <span>International edition · English</span>
       </div>
     </div>
@@ -399,7 +393,6 @@
   <aside class="drawer" id="profileDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
     <div class="drawer-inner" id="drawerContent"></div>
   </aside>
-  <div class="modal" id="trialModal" hidden role="dialog" aria-modal="true" aria-labelledby="trialTitle"></div>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="assets/en-market/market.js" defer></script>
