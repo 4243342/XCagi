@@ -74,6 +74,53 @@ class TestExecuteWorkflowTool:
         )
         assert result["success"] is False
 
+    def test_generate_office_document_word_template_uses_docx_artifact(self, tmp_path, monkeypatch):
+        import docx
+
+        from app.application.tools.workflow_tools import documents
+        from app.domain.shared_services.kitten_ai_document import template_fill
+
+        document = docx.Document()
+        document.add_paragraph("对 账 单")
+        table = document.add_table(rows=1, cols=2)
+        table.rows[0].cells[0].text = "欠款年月"
+        table.rows[0].cells[1].text = "欠款金额/元"
+        template_path = str(tmp_path / "statement.docx")
+        document.save(template_path)
+        monkeypatch.setattr(
+            template_fill,
+            "_resolve_template",
+            lambda template_id, template_name, tenant_id: {
+                "id": "db:1",
+                "name": "客户对账单",
+                "path": template_path,
+            },
+        )
+        seen: dict[str, str] = {}
+
+        def _store(content: bytes, name: str, mime: str) -> str:
+            seen.update(name=name, mime=mime, size=str(len(content)))
+            return "token-1"
+
+        result = documents.generate_office_document(
+            {
+                "template_id": "db:1",
+                "rows": [{"欠款年月": "2026-10", "欠款金额/元": 100}],
+                "user_request": "生成对账单",
+            },
+            lambda request, output_format: (b"", "unused.docx"),
+            _store,
+            runtime_context={"tenant_id": 1},
+        )
+
+        assert result["success"] is True
+        assert result["artifacts"][0]["preview"]["output_format"] == "docx"
+        assert seen["mime"] == (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        assert seen["name"].endswith(".docx")
+        assert int(seen["size"]) > 0
+
     def test_string_args_parsed(self):
         from app.application.tools.workflow import execute_workflow_tool
 

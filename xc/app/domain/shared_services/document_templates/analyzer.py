@@ -335,6 +335,89 @@ def _extract_word_placeholder_fields(file_path: str) -> tuple[list[dict], list[s
     return fields, raw_tokens, full_text
 
 
+def extract_word_document_structure(
+    file_path: str, *, max_rows: int = 30, max_cols: int = 12
+) -> dict[str, Any]:
+    """提取 Word 的占位符、段落与表格结构。
+
+    真实企业 Word 模板（如对账单）通常没有 ``{{占位符}}``，结构信息供 AI 识别
+    可填充字段，也供模板填充定位表头与数据行；所有输出都有行/列上限。
+    """
+    _, placeholders, full_text = _extract_word_placeholder_fields(file_path)
+    paragraphs: list[str] = []
+    headers: list[str] = []
+    footers: list[str] = []
+    tables: list[dict[str, Any]] = []
+    opc_errors: tuple[type[Exception], ...] = ()
+    try:
+        from docx import Document
+        from docx.opc.exceptions import OpcError
+
+        opc_errors = (OpcError,)
+        doc = Document(file_path)
+        paragraphs = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+        for section in doc.sections:
+            headers.extend(
+                p.text.strip() for p in section.header.paragraphs if p.text and p.text.strip()
+            )
+            footers.extend(
+                p.text.strip() for p in section.footer.paragraphs if p.text and p.text.strip()
+            )
+        for table in doc.tables:
+            rows: list[list[str]] = []
+            for row in table.rows[:max_rows]:
+                values: list[str] = []
+                seen: set[Any] = set()
+                for cell in list(row.cells)[:max_cols]:
+                    tc = getattr(cell, "_tc", None)
+                    key = tc if tc is not None else len(seen)
+                    if key in seen:  # 横向合并的单元格重复引用同一个 tc
+                        continue
+                    seen.add(key)
+                    values.append(str(cell.text or "").strip())
+                rows.append(values)
+            header_row = next((row for row in rows if any(cell for cell in row)), [])
+            tables.append(
+                {
+                    "rows": rows,
+                    "header": header_row,
+                    "row_count": len(table.rows),
+                    "column_count": len(table.columns),
+                }
+            )
+        if not full_text:
+            full_text = "\n".join([*headers, *paragraphs, *footers])
+    except (*RECOVERABLE_ERRORS, KeyError, AttributeError, *opc_errors) as e:
+        logger.debug("python-docx 结构提取失败，回退 XML 文本：%s", e)
+        if not full_text:
+            full_text = _collect_docx_plain_text(file_path)
+        paragraphs = [line.strip() for line in full_text.splitlines() if line.strip()]
+    return {
+        "placeholders": placeholders,
+        "paragraphs": paragraphs[:60],
+        "headers": headers[:20],
+        "footers": footers[:20],
+        "tables": tables,
+        "table_count": len(tables),
+        "paragraph_count": len(paragraphs),
+        "text": full_text,
+    }
+
+
+def _collect_docx_plain_text(file_path: str) -> str:
+    blobs: list[str] = []
+    try:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            for part in _list_docx_xml_parts(zf.namelist()):
+                try:
+                    blobs.append(_collect_docx_part_text(zf.read(part)))
+                except (KeyError, OSError, ET.ParseError):
+                    continue
+    except (OSError, zipfile.BadZipFile):
+        return ""
+    return "\n".join(blobs)
+
+
 def _analyze_word_template(
     file_path: str,
     template_name: str,

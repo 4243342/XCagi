@@ -23,6 +23,10 @@ def _fill_from_template(args: Payload, runtime_context: Payload | None) -> Paylo
             template_id=template_id or None,
             template_name=template_name or None,
             rows=args.get("rows") if isinstance(args.get("rows"), list) else None,
+            values=args.get("values") if isinstance(args.get("values"), dict) else None,
+            replacements=args.get("replacements")
+            if isinstance(args.get("replacements"), dict)
+            else None,
             file_path=str(args.get("file_path") or args.get("source_file") or "").strip() or None,
             sheet_name=str(args.get("sheet_name") or "").strip() or None,
             field_mapping=args.get("field_mapping")
@@ -35,17 +39,22 @@ def _fill_from_template(args: Payload, runtime_context: Payload | None) -> Paylo
         )
     except ValueError as error:
         return {"success": False, "error": "template_fill_failed", "message": str(error)}
+    output_format = str(filled.get("output_format") or "xlsx")
     return {
         "success": True,
         "message": f"已按模板《{filled['template_name']}》写入 {filled['row_count']} 行真实数据。",
         "file_name": filled["file_name"],
+        "output_format": output_format,
         "content": filled["content"],
         "template": {
             "template_id": filled.get("template_id"),
             "template_name": filled.get("template_name"),
+            "template_type": filled.get("template_type"),
+            "output_format": output_format,
             "row_count": filled.get("row_count"),
             "field_mapping": filled.get("field_mapping"),
             "unmapped_labels": filled.get("unmapped_labels"),
+            "unfilled_placeholders": filled.get("unfilled_placeholders") or [],
         },
     }
 
@@ -68,10 +77,11 @@ def generate_office_document(
         if not template_result.get("success"):
             return template_result
         content = template_result.pop("content")
+        output_format = str(template_result.get("output_format") or "xlsx")
         return _store_result(
             content,
             str(template_result["file_name"]),
-            "xlsx",
+            output_format,
             str(args.get("user_request") or "").strip(),
             store,
             {"generator": "generate_office_document:template_fill", **template_result["template"]},

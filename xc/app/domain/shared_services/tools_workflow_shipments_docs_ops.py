@@ -125,10 +125,133 @@ def _read_owned_template_input(file_path: str, runtime_context: dict) -> bytes |
     )
 
 
+def _template_item_for_ai(template: dict) -> dict:
+    path = str(template.get("path") or template.get("file_path") or "").strip()
+    preview = template.get("preview_data") if isinstance(template.get("preview_data"), dict) else {}
+    labels: list[str] = []
+    for field in template.get("fields") if isinstance(template.get("fields"), list) else []:
+        label = str(field.get("label") if isinstance(field, dict) else field or "").strip()
+        if label and label not in labels:
+            labels.append(label)
+    placeholders = [
+        str(item).strip() for item in (preview.get("placeholders") or []) if str(item).strip()
+    ]
+    return {
+        "id": template.get("id"),
+        "db_id": template.get("db_id"),
+        "name": template.get("name"),
+        "category": template.get("category"),
+        "template_type": template.get("template_type"),
+        "business_scope": template.get("business_scope"),
+        "source": template.get("source"),
+        "filename": Path(path).name if path else "",
+        "file_format": Path(path).suffix.lower().lstrip(".") if path else "",
+        "fields": labels[:60],
+        "placeholders": placeholders[:60],
+        "text_snippet": str(preview.get("text_snippet") or "")[:200],
+        "has_file": bool(path and Path(path).is_file()),
+    }
+
+
+def _list_document_templates_for_ai(
+    action: str, payload: dict, runtime_context: dict, user_message: str
+) -> dict:
+    from app.application import get_template_app_service
+
+    svc = get_template_app_service()
+    tenant_raw = (runtime_context or {}).get("tenant_id")
+    tenant_id = int(str(tenant_raw)) if str(tenant_raw or "").isdigit() else None
+    result = svc.get_templates(tenant_id=tenant_id)
+    raw_templates = result.get("templates") if isinstance(result, dict) else result
+    templates = [item for item in (raw_templates or []) if isinstance(item, dict)]
+    items = [_template_item_for_ai(item) for item in templates]
+
+    if action == "get":
+        wanted = str(payload.get("id") or payload.get("name") or payload.get("template_name") or "")
+        wanted_norm = wanted.strip().lower()
+        picked = next(
+            (
+                item
+                for item in items
+                if wanted_norm
+                and (
+                    str(item.get("id") or "").lower() == wanted_norm
+                    or str(item.get("name") or "").strip().lower() == wanted_norm
+                )
+            ),
+            None,
+        )
+        if picked is None:
+            return {
+                "success": False,
+                "message": "模板库中未找到该模板",
+                "template": None,
+                "http_status_code": 404,
+            }
+        return {"success": True, "template": picked, "http_status_code": 200}
+
+    category = str(payload.get("category") or "").strip().lower()
+    template_type = str(payload.get("template_type") or "").strip().lower()
+    scope = str(payload.get("business_scope") or "").strip().lower()
+    filtered = [
+        item
+        for item in items
+        if (not category or str(item.get("category") or "").lower() == category)
+        and (not template_type or str(item.get("template_type") or "").lower() == template_type)
+        and (not scope or scope in str(item.get("business_scope") or "").lower())
+    ]
+    query = str(payload.get("query") or payload.get("name") or user_message or "").strip()
+    if query and filtered:
+        needle = query.lower()
+        narrowed = [
+            item
+            for item in filtered
+            if needle
+            in " ".join(
+                [
+                    str(item.get("name") or ""),
+                    str(item.get("category") or ""),
+                    str(item.get("template_type") or ""),
+                    str(item.get("business_scope") or ""),
+                    str(item.get("filename") or ""),
+                    str(item.get("file_format") or ""),
+                    " ".join(str(label) for label in item.get("fields") or []),
+                    str(item.get("text_snippet") or ""),
+                ]
+            ).lower()
+        ]
+        if narrowed:
+            filtered = narrowed
+    try:
+        limit = int(payload.get("limit") or 50)
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(limit, 100))
+    total = len(filtered)
+    payload_out: dict = {
+        "success": True,
+        "templates": filtered[:limit],
+        "count": len(filtered[:limit]),
+        "total": total,
+        "http_status_code": 200,
+    }
+    if query:
+        from app.domain.shared_services.tools_workflow_workspace import (
+            _match_template_requirement,
+        )
+
+        payload_out = _match_template_requirement(
+            payload_out, {"query": query}, user_message, action
+        )
+    return payload_out
+
+
 def _registered_router_document_template(
     action: str, params: dict, runtime_context: dict, profile: str, user_message: str
 ) -> dict:
     payload = dict(params or {})
+    if action in ("list", "query", "get"):
+        return _list_document_templates_for_ai(action, payload, runtime_context, user_message)
     if action == "create":
         from app.application.document_template_operations import run_archive_template_create
 

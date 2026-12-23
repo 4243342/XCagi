@@ -2264,7 +2264,7 @@
       }
     },
     "generate_office_document": {
-      "description": "生成可下载的 Office 文档",
+      "description": "生成可下载的 Word/Excel 文档或按企业模板库模板生成同版式单据：传 template_id/template_name 即按该模板（docx/xlsx 自动识别）填充 rows/values/source_file/replacements；未指定模板时 AI 根据 user_request 与 output_format 自行生成。生成单据前先用 document_template.list 查询企业模板库并由 AI 选择最匹配模板。",
       "availability": "shared",
       "actions": {
         "execute": {
@@ -2692,9 +2692,16 @@
       }
     },
     "document_template": {
-      "description": "文档/Excel 模板库创建、更新、删除与解析入库",
+      "description": "企业模板库（Word/Excel/PPT/PDF/CSV）：list 查询筛选模板（AI 据此自主选择模板），create/update/delete/clear 管理与 ingest/upload 解析入库（Word 无占位符也可由 AI 识别字段结构与表头）。",
       "availability": "shared",
       "actions": {
+        "list": {
+          "risk": "low",
+          "idempotent": true,
+          "read_only": true,
+          "required_params": [],
+          "availability": "shared"
+        },
         "create": {
           "risk": "medium",
           "idempotent": false,

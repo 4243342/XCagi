@@ -347,15 +347,48 @@ class TestAnalyzeWordTemplate:
             zf.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types></Types>')
         return docx_path
 
-    def test_no_placeholders_returns_400(self, tmp_path):
+    def test_no_placeholders_uses_deterministic_fallback(self, tmp_path):
         docx_path = self._create_docx("Just plain text", tmp_path)
 
         from app.domain.shared_services.document_templates.analyzer import _analyze_word_template
 
         result = _analyze_word_template(docx_path, "test", "plain.docx", "task-1")
-        assert result.status_code == 400
         data = result.get_json()
-        assert data["success"] is False
+        assert result.status_code == 200
+        assert data["success"] is True
+        assert data["template_type"] == "word"
+        assert len(data["fields"]) >= 1
+        assert data["preview_data"]["fields_source"] == "deterministic"
+
+    def test_word_table_without_placeholders_extracts_structure(self, tmp_path):
+        import docx
+
+        document = docx.Document()
+        document.add_paragraph("欠 条")
+        table = document.add_table(rows=2, cols=4)
+        headers = ["欠款年月", "欠款金额/元", "收款金额/元", "期末欠款金额/元"]
+        for index, header in enumerate(headers):
+            table.rows[0].cells[index].text = header
+        for index, value in enumerate(["8月尾款", "￥5,428.00", "", "￥5,428.00"]):
+            table.rows[1].cells[index].text = value
+        docx_path = str(tmp_path / "statement.docx")
+        document.save(docx_path)
+
+        from app.domain.shared_services.document_templates.analyzer import _analyze_word_template
+
+        result = _analyze_word_template(docx_path, "客户对账单", "statement.docx", "task-5")
+        data = result.get_json()
+        assert result.status_code == 200
+        assert data["success"] is True
+        assert data["template_type"] == "word"
+        labels = [field["label"] for field in data["fields"]]
+        assert "欠款年月" in labels
+        assert "期末欠款金额/元" in labels
+        preview = data["preview_data"]
+        assert preview["placeholders"] == []
+        assert preview["tables"][0]["header"][:2] == ["欠款年月", "欠款金额/元"]
+        assert preview["table_count"] == 1
+        assert preview["fields_source"] in {"deterministic", "ai"}
 
     def test_with_placeholders_returns_success(self, tmp_path):
         docx_path = self._create_docx("Dear {{name}}, price is ${{amount}}", tmp_path)

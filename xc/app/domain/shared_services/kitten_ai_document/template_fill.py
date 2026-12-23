@@ -113,10 +113,88 @@ def _template_header(ws: Any) -> tuple[int, list[str]]:
     return 1, []
 
 
+def _records_from_matrix(
+    matrix: list[list[Any]],
+) -> tuple[list[dict[str, Any]], list[str], str]:
+    rows = [
+        [str(cell).strip() if cell is not None else "" for cell in list(row)[:_MAX_SCAN_COLS]]
+        for row in matrix
+    ]
+    rows = [row for row in rows if any(cell for cell in row)]
+    if not rows:
+        raise ValueError("源文件没有可用数据行")
+    best_index, best_score = 0, -1
+    for index, row in enumerate(rows[:_MAX_SCAN_ROWS]):
+        score = sum(1 for cell in row if _canonical_field(cell)) * 100 + sum(1 for c in row if c)
+        if score > best_score:
+            best_index, best_score = index, score
+    headers = rows[best_index]
+    records: list[dict[str, Any]] = []
+    for row in rows[best_index + 1 :]:
+        values = [row[i] if i < len(row) else "" for i in range(len(headers))]
+        if not any(values):
+            continue
+        first_text = next((v for v in values if v), "")
+        if _FOOTER_ROW_RE.match(first_text.replace(" ", "").replace("\u3000", "")):
+            break
+        records.append(
+            {header: values[i] for i, header in enumerate(headers) if header and values[i]}
+        )
+    if not records:
+        raise ValueError("源文件表头下没有可用数据行")
+    return records, [h for h in headers if h], "Sheet1"
+
+
+def _read_csv_source_records(file_path: str) -> tuple[list[dict[str, Any]], list[str], str]:
+    import csv
+
+    raw = Path(file_path).read_bytes()
+    text = None
+    for encoding in ("utf-8-sig", "gb18030", "utf-16"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
+    records, headers, _ = _records_from_matrix(list(csv.reader(text.splitlines())))
+    return records, headers, "CSV"
+
+
+def _read_docx_source_records(file_path: str) -> tuple[list[dict[str, Any]], list[str], str]:
+    from app.domain.shared_services.document_templates.analyzer import (
+        extract_word_document_structure,
+    )
+
+    structure = extract_word_document_structure(file_path, max_rows=500)
+    best: tuple[list[dict[str, Any]], list[str]] | None = None
+    for table in structure.get("tables") or []:
+        rows = table.get("rows") or []
+        try:
+            records, headers, _ = _records_from_matrix(rows)
+        except ValueError:
+            continue
+        if best is None or len(headers) > len(best[1]):
+            best = (records, headers)
+    if best is None:
+        raise ValueError("Word 源文件中没有含表头与数据行的表格")
+    return best[0], best[1], "WordTable"
+
+
 def _read_source_records(
     file_path: str, sheet_name: str | None
 ) -> tuple[list[dict[str, Any]], list[str], str]:
-    """从源 Excel 定位表头并返回记录、表头与 sheet 名。"""
+    """从源文件定位表头并返回记录、表头与 sheet/表名，覆盖 Excel/CSV/Word 表格。"""
+    suffix = Path(file_path).suffix.lower()
+    if suffix == ".csv":
+        return _read_csv_source_records(file_path)
+    if suffix == ".docx":
+        return _read_docx_source_records(file_path)
+    if suffix not in {".xlsx", ".xlsm", ".xls"}:
+        raise ValueError(
+            f"不支持的数据源文件类型：{suffix or '未知'}（请用 rows/values 直接传入数据）"
+        )
     from openpyxl import load_workbook
 
     wb = load_workbook(file_path, data_only=True)
@@ -184,6 +262,31 @@ def _resolve_template(
         matched = [
             t for t in candidates if wanted_name and wanted_name in _normalize(t.get("name"))
         ]
+        if not matched and str(template_name or "").strip():
+            # 用户/AI 给的是业务需求而不是模板全名时，让模型在候选模板里做语义匹配。
+            from app.application.template_ai import rank_templates
+
+            ranked_candidates = [
+                {
+                    **t,
+                    "scope": t.get("business_scope")
+                    or t.get("template_type")
+                    or t.get("category")
+                    or "",
+                }
+                for t in candidates
+            ]
+            ranked = rank_templates(
+                requirement=str(template_name), candidates=ranked_candidates[:30]
+            )
+            if ranked:
+                picked = ranked["template"]
+                matched = [
+                    t
+                    for t in candidates
+                    if str(t.get("id")) == str(picked.get("id"))
+                    and t.get("path") == picked.get("path")
+                ]
     if not matched:
         raise ValueError(
             f"模板库中找不到模板：{template_id or template_name}"
@@ -193,11 +296,51 @@ def _resolve_template(
     return matched[0]
 
 
+def _build_label_mapping(
+    template_labels: list[str],
+    source_headers: list[str],
+    field_mapping: dict[str, str] | None,
+) -> dict[str, str]:
+    """先按规范别名/同名匹配，仍有未匹配字段时让模型给出语义映射提案。"""
+    mapping: dict[str, str] = {}
+    normalized_headers = {_normalize(h): h for h in source_headers}
+    for label in template_labels:
+        canonical = _canonical_field(label)
+        explicit = (field_mapping or {}).get(label)
+        if not explicit and canonical:
+            explicit = (field_mapping or {}).get(canonical)
+        if explicit:
+            mapping[label] = str(explicit)
+            continue
+        if canonical and canonical in source_headers:
+            mapping[label] = canonical
+            continue
+        found = _match_source_header(canonical, source_headers) if canonical else None
+        if found is None:
+            found = normalized_headers.get(_normalize(label))
+        if found:
+            mapping[label] = found
+    unmatched = [label for label in template_labels if label not in mapping]
+    if unmatched and source_headers:
+        try:
+            from app.application.template_ai import map_fields
+
+            ai_mapping = map_fields(template_labels=unmatched, source_headers=source_headers)
+        except RECOVERABLE_ERRORS:
+            ai_mapping = None
+        for label, source in (ai_mapping or {}).items():
+            if label in unmatched and source in source_headers:
+                mapping[label] = source
+    return mapping
+
+
 def fill_document_from_template(
     *,
     template_id: str | None = None,
     template_name: str | None = None,
     rows: list[dict[str, Any]] | None = None,
+    values: dict[str, Any] | None = None,
+    replacements: dict[str, Any] | None = None,
     file_path: str | None = None,
     sheet_name: str | None = None,
     field_mapping: dict[str, str] | None = None,
@@ -206,7 +349,10 @@ def fill_document_from_template(
     workspace_root: str | None = None,
     runtime_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """按模板写入真实数据行，返回 ``{"content": bytes, "file_name": str, ...}``。"""
+    """按模板写入真实数据，返回 ``{"content": bytes, "file_name": str, ...}``。
+
+    Word(.docx) 与 Excel(.xlsx) 模板按模板文件类型自动分派，输出格式与原模板一致。
+    """
     if not template_id and not template_name:
         raise ValueError("缺少 template_id 或 template_name")
 
@@ -214,6 +360,21 @@ def fill_document_from_template(
     template_path = str(template.get("path") or "")
     if not os.path.exists(template_path):
         raise ValueError(f"模板文件不存在：{template_path}")
+    if Path(template_path).suffix.lower() == ".docx":
+        return _fill_word_document(
+            template,
+            template_path,
+            rows=rows,
+            values=values,
+            replacements=replacements,
+            file_path=file_path,
+            sheet_name=sheet_name,
+            field_mapping=field_mapping,
+            output_name=output_name,
+            tenant_id=tenant_id,
+            workspace_root=workspace_root,
+            runtime_context=runtime_context,
+        )
 
     from openpyxl import load_workbook
 
@@ -254,24 +415,7 @@ def fill_document_from_template(
                     if text not in source_headers:
                         source_headers.append(text)
 
-    mapping: dict[str, str] = {}
-    for label in template_labels:
-        canonical = _canonical_field(label)
-        explicit = (field_mapping or {}).get(label)
-        if not explicit and canonical:
-            explicit = (field_mapping or {}).get(canonical)
-        if explicit:
-            mapping[label] = str(explicit)
-            continue
-        if canonical and canonical in source_headers:
-            mapping[label] = canonical
-            continue
-        found = _match_source_header(canonical, source_headers) if canonical else None
-        if found is None and _normalize(label) in {_normalize(h) for h in source_headers}:
-            found = next(h for h in source_headers if _normalize(h) == _normalize(label))
-        if found:
-            mapping[label] = found
-
+    mapping = _build_label_mapping(template_labels, source_headers, field_mapping)
     normalized_records: list[dict[str, Any]] = []
     for record in source_records:
         if not isinstance(record, dict):
@@ -312,11 +456,98 @@ def fill_document_from_template(
         "template_id": str(template.get("id") or ""),
         "template_name": str(template.get("name") or base_name),
         "template_path": template_path,
+        "template_type": "excel",
+        "output_format": "xlsx",
         "sheet_name": resolved_sheet,
         "row_count": truncated["written_rows"],
         "skipped_rows": truncated["skipped_rows"],
         "field_mapping": mapping,
         "unmapped_labels": [label for label in template_labels if label not in mapping],
+    }
+
+
+def _fill_word_document(
+    template: dict[str, Any],
+    template_path: str,
+    *,
+    rows: list[dict[str, Any]] | None,
+    values: dict[str, Any] | None,
+    replacements: dict[str, Any] | None,
+    file_path: str | None,
+    sheet_name: str | None,
+    field_mapping: dict[str, str] | None,
+    output_name: str | None,
+    tenant_id: int | None,
+    workspace_root: str | None,
+    runtime_context: dict[str, Any] | None,
+) -> dict[str, Any]:
+    from app.domain.shared_services.kitten_ai_document.word_template_fill import (
+        fill_word_document_content,
+    )
+
+    source_headers: list[str] = []
+    source_records = list(rows or [])
+    resolved_sheet = ""
+    if not source_records and file_path:
+        from app.application.tools.workflow_spreadsheet_scope import tenant_scope
+
+        with tenant_scope(tenant_id):
+            resolved_path = _resolve_source_path(file_path, workspace_root, runtime_context)
+        source_records, source_headers, resolved_sheet = _read_source_records(
+            resolved_path, sheet_name
+        )
+    if not source_records and not values:
+        if not file_path:
+            raise ValueError("缺少数据来源：请提供 rows、values 或源文件 file_path")
+        raise ValueError("源文件没有可写入的数据行")
+
+    if not source_headers:
+        for record in source_records:
+            if isinstance(record, dict):
+                for key in record:
+                    text = str(key)
+                    if text not in source_headers:
+                        source_headers.append(text)
+
+    def map_labels(labels: list[str]) -> tuple[dict[str, str], list[str]]:
+        mapping = _build_label_mapping(labels, source_headers, field_mapping)
+        return mapping, [label for label in labels if label not in mapping]
+
+    try:
+        from docx.opc.exceptions import OpcError
+
+        opc_errors: tuple[type[Exception], ...] = (OpcError,)
+    except ImportError:
+        opc_errors = ()
+    try:
+        filled = fill_word_document_content(
+            template_path,
+            records=source_records,
+            values=values,
+            replacements=replacements,
+            map_labels=map_labels,
+            field_mapping=field_mapping,
+        )
+    except (*RECOVERABLE_ERRORS, KeyError, AttributeError, *opc_errors) as error:
+        raise ValueError(f"写入 Word 模板失败：{error}") from error
+    base_name = str(template.get("name") or Path(template_path).stem or "模板")
+    file_name = (output_name or "").strip() or f"{base_name}-{date.today().isoformat()}.docx"
+    if not file_name.lower().endswith(".docx"):
+        file_name += ".docx"
+    return {
+        "content": filled["content"],
+        "file_name": file_name,
+        "template_id": str(template.get("id") or ""),
+        "template_name": str(template.get("name") or base_name),
+        "template_path": template_path,
+        "template_type": "word",
+        "output_format": "docx",
+        "sheet_name": resolved_sheet,
+        "row_count": filled["written_rows"],
+        "skipped_rows": filled["skipped_rows"],
+        "field_mapping": filled["field_mapping"],
+        "unmapped_labels": filled["unmapped_labels"],
+        "unfilled_placeholders": filled.get("unfilled_placeholders") or [],
     }
 
 

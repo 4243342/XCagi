@@ -56,6 +56,41 @@ _PROPOSE_SCHEMA: dict[str, Any] = {
     "required": ["target_type", "confidence"],
 }
 
+_FIELDS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "fields": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"label": {"type": "string"}, "description": {"type": "string"}},
+                "required": ["label"],
+            },
+        },
+        "template_name": {"type": "string"},
+        "confidence": {"type": "number"},
+    },
+    "required": ["fields"],
+}
+_MAP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "mappings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "source": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+                "required": ["label", "source"],
+            },
+        }
+    },
+    "required": ["mappings"],
+}
+
 _NAME_LIMIT = 24
 # 机器生成的占位名：文件名-区段N、Sheet1-模板、Excel、模板1 等。
 _MEANINGLESS_RE = re.compile(
@@ -284,6 +319,140 @@ def propose_import_template(
     }
 
 
+def infer_document_fields(
+    *,
+    document_text: str,
+    document_kind: str = "word",
+    table_headers: Iterable[Iterable[Any]] = (),
+    minimum_confidence: float = 0.5,
+    max_fields: int = 30,
+) -> dict[str, Any] | None:
+    """AI 优先识别真实办公模板中需要填充的业务字段（Word/PDF/PPT 无占位符场景）。
+
+    返回 ``{"fields": [...], "suggested_name": str, "confidence": float}``；
+    模型不可用或结果不可信时返回 None，调用方回退到确定性文本/表格字段提取。
+    """
+    snippet = " ".join(str(document_text or "").split())[:1500]
+    header_lines = []
+    seen_headers: set[str] = set()
+    for row in table_headers or ():
+        cells = [" ".join(str(cell or "").split()) for cell in (row or ())]
+        cells = [cell for cell in cells if cell]
+        line = " | ".join(cells)[:300]
+        if line and line not in seen_headers:
+            seen_headers.add(line)
+            header_lines.append(line)
+        if len(header_lines) >= 8:
+            break
+    if not snippet and not header_lines:
+        return None
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                f"你在识别企业 {document_kind} 模板里需要填充的业务字段。只输出 JSON。"
+                "fields 给出模板中应被真实数据替换的字段名（如客户名称、截止日期、金额大写、"
+                "以及表格列名），优先使用模板中的原始中文词，不要编造模板里没有的字段；"
+                "table_headers 是表格的表头候选，表头列名也要收入 fields；最多 30 个。"
+                "template_name 给出简短业务名（如“客户对账单”），无法判断时留空；"
+                "confidence 为 0~1。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"模板正文：\n{snippet or '（无）'}\n"
+                + ("表格表头：\n" + "\n".join(header_lines) if header_lines else "")
+            ),
+        },
+    ]
+    result = _ask(messages, schema=_FIELDS_SCHEMA, lane="template_document_fields", max_tokens=700)
+    if not result.used_llm or result.degraded or not isinstance(result.data, dict):
+        return None
+    try:
+        confidence = float(result.data.get("confidence") or 0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if confidence < minimum_confidence:
+        return None
+    fields: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    raw_fields = result.data.get("fields")
+    for item in raw_fields if isinstance(raw_fields, list) else []:
+        if isinstance(item, dict):
+            label = str(item.get("label") or "").strip()
+        else:
+            label = str(item or "").strip()
+        if not label or label in seen or len(label) > 60:
+            continue
+        seen.add(label)
+        fields.append({"label": label, "value": "", "type": "dynamic"})
+        if len(fields) >= max_fields:
+            break
+    if not fields:
+        return None
+    return {
+        "fields": fields,
+        "suggested_name": _clean_name(str(result.data.get("template_name") or "")),
+        "confidence": round(confidence, 4),
+    }
+
+
+def map_fields(
+    *,
+    template_labels: Iterable[str],
+    source_headers: Iterable[str],
+    minimum_confidence: float = 0.6,
+) -> dict[str, str] | None:
+    """让模型在模板字段与源表头之间给出语义映射，只接受双方都真实存在的项。"""
+    labels = [str(label).strip() for label in template_labels if str(label or "").strip()]
+    headers = [str(header).strip() for header in source_headers if str(header or "").strip()]
+    labels = list(dict.fromkeys(labels))
+    headers = list(dict.fromkeys(headers))
+    if not labels or not headers:
+        return None
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "你在为企业单据模板做字段映射。只输出 JSON：mappings 中 label 必须是候选模板字段之一，"
+                "source 必须是候选源表头之一；只映射语义明确对应的项，不确定就不要输出。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                "模板字段：\n"
+                + "\n".join(f"- {label}" for label in labels[:40])
+                + "\n源表头：\n"
+                + "\n".join(f"- {header}" for header in headers[:40])
+            ),
+        },
+    ]
+    result = _ask(messages, schema=_MAP_SCHEMA, lane="template_field_map", max_tokens=700)
+    if not result.used_llm or result.degraded or not isinstance(result.data, dict):
+        return None
+    raw = result.data.get("mappings")
+    mapping: dict[str, str] = {}
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        source = str(item.get("source") or "").strip()
+        if label not in labels or source not in headers or label in mapping:
+            continue
+        try:
+            confidence = float(
+                item.get("confidence") if item.get("confidence") is not None else 1.0
+            )
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if confidence < minimum_confidence:
+            continue
+        mapping[label] = source
+    return mapping or None
+
+
 def rename_meaningless_templates(service: Any, *, limit: int = 3) -> list[dict[str, str]]:
     """把模板库里机器占位名换成业务名；每次最多处理 ``limit`` 个，失败静默跳过。"""
     try:
@@ -328,7 +497,9 @@ def _stored_labels(item: dict[str, Any]) -> list[str]:
 
 
 __all__ = [
+    "infer_document_fields",
     "is_meaningless_name",
+    "map_fields",
     "propose_import_template",
     "rank_templates",
     "rename_meaningless_templates",

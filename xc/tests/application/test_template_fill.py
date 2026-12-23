@@ -120,6 +120,169 @@ def test_fill_accepts_inline_rows(tmp_path, monkeypatch):
     assert wb.active["B5"].value == 25
 
 
+def _make_word_template(path: str) -> None:
+    import docx
+
+    document = docx.Document()
+    document.add_paragraph("送 货 单")
+    document.add_paragraph("客户：{{客户名称}}  截止日期：{{截止日期}}")
+    table = document.add_table(rows=1, cols=4)
+    for index, header in enumerate(["产品型号", "产品名称", "数量/KG", "备注"]):
+        table.rows[0].cells[index].text = header
+    sample = table.add_row()
+    for index, value in enumerate(["OLD", "旧数据", "999", "旧备注"]):
+        sample.cells[index].text = value
+    footer = table.add_row()
+    footer.cells[0].text = "合计"
+    footer.cells[2].text = "9999"
+    document.add_paragraph("制单：{{制单人}}")
+    document.save(path)
+
+
+def test_word_template_fill_rows_values_and_keeps_layout(tmp_path, monkeypatch):
+    import docx
+
+    from app.domain.shared_services.kitten_ai_document.template_fill import (
+        fill_document_from_template,
+    )
+
+    template_path = str(tmp_path / "template.docx")
+    _make_word_template(template_path)
+    _patch_template(monkeypatch, template_path)
+
+    result = fill_document_from_template(
+        template_name="送货模板",
+        rows=[
+            {"产品型号": "6821AA", "产品名称": "PE白底漆", "数量/KG": 600, "备注": "加急"},
+            {"产品型号": "5559B", "产品名称": "PU漆", "数量/KG": 52},
+        ],
+        values={"客户名称": "成都国圣", "截止日期": "2026-10-31", "制单人": "张三"},
+        replacements={"送 货 单": "出 货 单"},
+        tenant_id=1,
+    )
+
+    assert result["output_format"] == "docx"
+    assert result["template_type"] == "word"
+    assert result["file_name"].endswith(".docx")
+    assert result["row_count"] == 2
+    assert result["unfilled_placeholders"] == []
+
+    document = docx.Document(BytesIO(result["content"]))
+    texts = [paragraph.text for paragraph in document.paragraphs]
+    assert "出 货 单" in texts
+    assert "客户：成都国圣  截止日期：2026-10-31" in texts
+    assert "制单：张三" in texts
+    rows = [[cell.text for cell in row.cells] for row in document.tables[0].rows]
+    assert rows[0] == ["产品型号", "产品名称", "数量/KG", "备注"]
+    assert rows[1] == ["6821AA", "PE白底漆", "600", "加急"]
+    assert rows[2][:3] == ["5559B", "PU漆", "52"]
+    assert rows[-1][0] == "合计"
+    assert rows[-1][2] == ""
+
+
+def test_word_template_fill_from_excel_source(tmp_path, monkeypatch):
+    import docx
+
+    from app.domain.shared_services.kitten_ai_document.template_fill import (
+        fill_document_from_template,
+    )
+
+    template_path = str(tmp_path / "template.docx")
+    source_path = str(tmp_path / "source.xlsx")
+    _make_word_template(template_path)
+    _make_source(source_path)
+    _patch_template(monkeypatch, template_path)
+
+    result = fill_document_from_template(
+        template_name="送货模板",
+        file_path=source_path,
+        values={"客户名称": "成都国圣", "截止日期": "2026-10-31", "制单人": "张三"},
+        tenant_id=1,
+    )
+
+    assert result["row_count"] == 2
+    assert result["field_mapping"]["产品型号"] == "产 品 型 号"
+    document = docx.Document(BytesIO(result["content"]))
+    rows = [[cell.text for cell in row.cells] for row in document.tables[0].rows]
+    assert rows[1][0] == "6821AA\n"
+    assert rows[1][2] == "600"
+    assert rows[2][0] == "5559B"
+
+
+def test_word_placeholder_only_template_uses_values(tmp_path, monkeypatch):
+    import docx
+
+    from app.domain.shared_services.kitten_ai_document.template_fill import (
+        fill_document_from_template,
+    )
+
+    template_path = str(tmp_path / "letter.docx")
+    document = docx.Document()
+    document.add_paragraph("兹证明 {{单位名称}} 截至 {{截止日}} 共欠款 {{金额}} 元。")
+    document.save(template_path)
+    _patch_template(monkeypatch, template_path)
+
+    result = fill_document_from_template(
+        template_name="欠款证明",
+        values={"单位名称": "甲公司", "截止日": "2026-10-31", "金额": 100},
+        tenant_id=1,
+    )
+    assert result["output_format"] == "docx"
+    filled = docx.Document(BytesIO(result["content"]))
+    assert filled.paragraphs[0].text == "兹证明 甲公司 截至 2026-10-31 共欠款 100 元。"
+
+
+def test_document_template_list_filters_and_tenant(monkeypatch):
+    from app.application.agent_orchestrator.tool_spec import _special_permission
+    from app.domain.shared_services.tools_workflow_shipments_docs_ops import (
+        _registered_router_document_template,
+    )
+
+    seen: dict[str, object] = {}
+
+    class _Service:
+        def get_templates(self, tenant_id=None):
+            seen["tenant"] = tenant_id
+            return {
+                "templates": [
+                    {
+                        "id": "db:1",
+                        "name": "客户对账单",
+                        "category": "word",
+                        "template_type": "Word",
+                        "business_scope": "对账",
+                        "path": "/tmp/对账单.docx",
+                        "fields": [{"label": "欠款年月"}, {"label": "欠款金额/元"}],
+                        "preview_data": {"placeholders": []},
+                    },
+                    {
+                        "id": "db:2",
+                        "name": "出货单",
+                        "category": "excel",
+                        "template_type": "Excel",
+                        "path": "/tmp/出货单.xlsx",
+                        "fields": [],
+                    },
+                ]
+            }
+
+    monkeypatch.setattr(
+        "app.application.get_template_app_service", lambda: _Service(), raising=False
+    )
+    out = _registered_router_document_template(
+        "list", {"category": "word", "query": "对账单"}, {"tenant_id": "7"}, "normal", ""
+    )
+    assert seen["tenant"] == 7
+    assert out["success"] is True
+    assert out["count"] == 1
+    assert out["templates"][0]["name"] == "客户对账单"
+    assert out["templates"][0]["file_format"] == "docx"
+    assert out["templates"][0]["fields"] == ["欠款年月", "欠款金额/元"]
+    assert out["http_status_code"] == 200
+    assert _special_permission("document_template", "list") == "elt.read"
+    assert _special_permission("document_template", "ingest") == "elt.template.manage"
+
+
 def test_template_preview_list_uses_runtime_tenant(monkeypatch):
     from app.domain.shared_services import tools_workflow_workspace as module
 
