@@ -669,11 +669,13 @@ interface OnboardStep {
 const onboardSteps = ref<OnboardStep[]>([])
 const onboardRunning = ref(false)
 const onboardSummary = ref('')
+const onboardEmployeeId = ref('')
 
 function resetOnboarding() {
   onboardSteps.value = []
   onboardRunning.value = false
   onboardSummary.value = ''
+  onboardEmployeeId.value = ''
 }
 
 function patchOnboardStep(key: string, patch: Partial<OnboardStep>) {
@@ -685,11 +687,59 @@ function errTextOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+async function bindKnowledgeStep(id: string) {
+  const memories = baseMemories.value.filter((m) => m.enabled && m.content.trim())
+  const memFiles = memoryFiles.value.filter((f) => f.status !== 'error')
+  if (!memories.length && !memFiles.length) return
+  patchOnboardStep('knowledge', { status: 'running', detail: '' })
+  try {
+    const res = (await api.employeeBindKnowledge(
+      id,
+      memories.map((m) => ({ title: m.title, category: m.category, content: m.content })),
+      memFiles.map((f) => f.file),
+    )) as
+      | {
+          ok?: boolean
+          written?: { memories?: number; files?: number }
+          failed?: Array<{ name?: string; error?: string }>
+          warnings?: Array<{ name?: string; error?: string }>
+        }
+      | undefined
+    const failed = res?.failed || []
+    const warnings = res?.warnings || []
+    const writtenMemories = res?.written?.memories ?? (failed.length ? 0 : memories.length)
+    const writtenFiles = res?.written?.files ?? (failed.length ? 0 : memFiles.length)
+    if (failed.length) {
+      const reason = String(failed.find((x) => x.error)?.error || '未知原因')
+      const names = failed
+        .map((x) => x.name || '条目')
+        .slice(0, 3)
+        .join('、')
+      const more = failed.length > 3 ? ` 等 ${failed.length} 项` : ''
+      patchOnboardStep('knowledge', {
+        status: res?.ok === false ? 'error' : 'done',
+        detail: `已写入 记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个；${failed.length} 项未写入（${names}${more}）：${reason}`,
+      })
+    } else {
+      const warnText = warnings.length
+        ? `；向量索引未建立（${String(warnings.find((x) => x.error)?.error || '向量服务不可用')}），基础记忆已随员工配置写入并在回答时注入`
+        : ''
+      patchOnboardStep('knowledge', {
+        status: res?.ok === false ? 'error' : 'done',
+        detail: `记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个${warnText}`,
+      })
+    }
+  } catch (e: unknown) {
+    patchOnboardStep('knowledge', { status: 'error', detail: errTextOf(e) })
+  }
+}
+
 async function runOnboarding(employeeId: string) {
   const id = (employeeId || '').trim()
   if (!id || onboardRunning.value) return
   onboardRunning.value = true
   onboardSummary.value = ''
+  onboardEmployeeId.value = id
   const memories = baseMemories.value.filter((m) => m.enabled && m.content.trim())
   const memFiles = memoryFiles.value.filter((f) => f.status !== 'error')
   const hasKnowledge = memories.length > 0 || memFiles.length > 0
@@ -707,47 +757,7 @@ async function runOnboarding(employeeId: string) {
   ]
   try {
     if (hasKnowledge) {
-      patchOnboardStep('knowledge', { status: 'running' })
-      try {
-        const res = (await api.employeeBindKnowledge(
-          id,
-          memories.map((m) => ({ title: m.title, category: m.category, content: m.content })),
-          memFiles.map((f) => f.file),
-        )) as
-          | {
-              ok?: boolean
-              written?: { memories?: number; files?: number }
-              failed?: Array<{ name?: string; error?: string }>
-              warnings?: Array<{ name?: string; error?: string }>
-            }
-          | undefined
-        const failed = res?.failed || []
-        const warnings = res?.warnings || []
-        const writtenMemories = res?.written?.memories ?? (failed.length ? 0 : memories.length)
-        const writtenFiles = res?.written?.files ?? (failed.length ? 0 : memFiles.length)
-        if (failed.length) {
-          const reason = String(failed.find((x) => x.error)?.error || '未知原因')
-          const names = failed
-            .map((x) => x.name || '条目')
-            .slice(0, 3)
-            .join('、')
-          const more = failed.length > 3 ? ` 等 ${failed.length} 项` : ''
-          patchOnboardStep('knowledge', {
-            status: res?.ok === false ? 'error' : 'done',
-            detail: `已写入 记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个；${failed.length} 项未写入（${names}${more}）：${reason}`,
-          })
-        } else {
-          const warnText = warnings.length
-            ? `；向量索引未建立（${String(warnings.find((x) => x.error)?.error || '向量服务不可用')}），基础记忆已随员工配置写入并在回答时注入`
-            : ''
-          patchOnboardStep('knowledge', {
-            status: res?.ok === false ? 'error' : 'done',
-            detail: `记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个${warnText}`,
-          })
-        }
-      } catch (e: unknown) {
-        patchOnboardStep('knowledge', { status: 'error', detail: errTextOf(e) })
-      }
+      await bindKnowledgeStep(id)
     }
 
     patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后保存到草稿库（不上架市场）…' })
@@ -1115,6 +1125,10 @@ function onDebugAddMemories(items: MemoryEntry[]) {
   const fresh = items.filter((m) => !existing.has(`${m.title.trim()}::${m.content.trim()}`))
   if (!fresh.length) return
   baseMemories.value = [...baseMemories.value, ...fresh.map((m) => ({ ...m, enabled: true }))]
+  const id = onboardEmployeeId.value
+  if (id && onboardSteps.value.some((s) => s.key === 'knowledge')) {
+    void bindKnowledgeStep(id)
+  }
 }
 
 async function confirmMemories() {

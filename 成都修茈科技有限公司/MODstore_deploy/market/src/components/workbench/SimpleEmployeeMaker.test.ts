@@ -54,9 +54,9 @@ vi.mock('../../stores/workbench', () => {
 vi.mock('./EmployeeAiDraftReview.vue', () => ({
   default: {
     name: 'EmployeeAiDraftReview',
-    emits: ['retry', 'published'],
+    emits: ['retry', 'published', 'add-memories'],
     template:
-      '<button type="button" class="draft-review-publish-stub" @click="$emit(\'published\', \'emp-test\')">publish</button>',
+      '<div><button type="button" class="draft-review-publish-stub" @click="$emit(\'published\', \'emp-test\')">publish</button><button type="button" class="draft-review-add-memory-stub" @click="$emit(\'add-memories\', [{ id: \'m-late\', title: \'退款转人工\', category: \'规则\', content: \'超过 500 元必须转人工\', enabled: true }])">add-memory</button></div>',
   },
 }))
 
@@ -369,6 +369,29 @@ describe('SimpleEmployeeMaker', () => {
     expect(text).toContain('1 项未写入（退款转人工）')
     expect(text).toContain('知识库向量服务不可用：未配置可用 Embedding Key')
     expect(wrapper.find('.maker-onboard__step--error').text()).toContain('写入基础记忆与知识库')
+  })
+
+  it('记忆加载在自动上岗后导入记忆时补写基础记忆并更新进度', async () => {
+    storeState.phase = 'done'
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+
+    expect(bindKnowledge).not.toHaveBeenCalled()
+    expect(wrapper.find('.maker-onboard').text()).toContain('未提供基础记忆或资料')
+
+    await wrapper.find('.draft-review-add-memory-stub').trigger('click')
+    await flushPromises()
+
+    expect(bindKnowledge).toHaveBeenCalledTimes(1)
+    const [bindId, memoriesSent] = bindKnowledge.mock.calls[0]
+    expect(bindId).toBe('emp-test')
+    expect(memoriesSent).toEqual([
+      { title: '退款转人工', category: '规则', content: '超过 500 元必须转人工' },
+    ])
+    expect(wrapper.find('.maker-onboard').text()).toContain('记忆 1 条')
+    expect(wrapper.find('.maker-onboard').text()).not.toContain('未提供基础记忆或资料')
   })
 
   it('shows skipped install when host is not configured', async () => {
