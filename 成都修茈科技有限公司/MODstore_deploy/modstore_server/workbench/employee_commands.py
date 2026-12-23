@@ -331,6 +331,42 @@ def _publish_pack(
     except RECOVERABLE_ERRORS as exc:
         raise HTTPException(500, f"员工包打包失败: {exc}") from exc
     version = str(raw_mf.get("version") or "1.0.0").strip()
+    try:
+        import hashlib
+
+        from modstore_server.catalog_store import get_package, list_versions, norm_version
+
+        existing = get_package(pkg_id, version)
+        if existing is not None and str(existing.get("sha256") or "") != hashlib.sha256(
+            zip_bytes
+        ).hexdigest():
+            # 同版本已有不同内容的归档时自动提升 patch，避免上架被“版本不可覆盖”阻塞
+            used = {norm_version(row.get("version")) for row in list_versions(pkg_id)}
+            new_version = version
+            while True:
+                new_version = _bump_patch_version(new_version)
+                if new_version not in used:
+                    break
+            raw_mf["version"] = new_version
+            identity = _as_dict(raw_mf.get("identity"))
+            if identity:
+                identity["version"] = new_version
+                raw_mf["identity"] = identity
+            v2 = _as_dict(raw_mf.get("employee_config_v2"))
+            v2_identity = _as_dict(v2.get("identity"))
+            if v2_identity:
+                v2_identity["version"] = new_version
+                v2["identity"] = v2_identity
+                raw_mf["employee_config_v2"] = v2
+            (pack_dir / "manifest.json").write_text(
+                json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            zip_bytes = build_employee_pack_zip_for_library(pkg_id, raw_mf, pack_dir=pack_dir)
+            version = new_version
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RECOVERABLE_ERRORS as exc:
+        raise HTTPException(500, f"员工包版本对齐失败: {exc}") from exc
     submit = isinstance(body, EmployeePublishRequest)
     rec = {
         "id": pkg_id,
