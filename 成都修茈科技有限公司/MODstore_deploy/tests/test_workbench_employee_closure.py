@@ -156,6 +156,27 @@ async def test_employee_bind_knowledge_persists_memories_when_embedding_unavaila
 
 
 @pytest.mark.asyncio
+async def test_employee_bench_record_roundtrip(tmp_path):
+    lib = tmp_path / "library"
+    (lib / "emp-bench").mkdir(parents=True)
+    ports = ec.EmployeeCommandPorts(
+        database=lambda: None,
+        library=lambda: lib,
+        materialize=lambda *_a, **_k: True,
+    )
+    ec._save_bench_record(ports, "emp-bench", {"passed": True, "overall_score": 88.5})
+    res = await ec.employee_bench_report(
+        "emp-bench", SimpleNamespace(id=7, is_admin=False), ports=ports
+    )
+    assert res["ok"] is True
+    assert res["bench"]["overall_score"] == 88.5
+    empty = await ec.employee_bench_report(
+        "no-such", SimpleNamespace(id=7, is_admin=False), ports=ports
+    )
+    assert empty["bench"] is None
+
+
+@pytest.mark.asyncio
 async def test_employee_bind_knowledge_requires_items(tmp_path, isolated_db):
     lib = tmp_path / "library"
     (lib / "emp-1").mkdir(parents=True)

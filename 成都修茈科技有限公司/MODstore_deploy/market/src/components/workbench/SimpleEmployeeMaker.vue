@@ -513,6 +513,40 @@ const historyOpeningId = ref('')
 function switchTab(key: MakerTab) {
   activeTab.value = key
   if (key === 'history') void loadHistory()
+  if (key === 'bench' && !onboardEmployeeId.value) {
+    const mf = store.employeeDraftStatus.manifest as Record<string, unknown> | null
+    const id = String(mf?.id || '').trim()
+    if (id) {
+      onboardEmployeeId.value = id
+      void loadBenchRecord(id)
+    }
+  }
+}
+
+async function loadBenchRecord(employeeId: string) {
+  if (!employeeId) return
+  try {
+    const res = (await api.employeeBenchReport(employeeId)) as
+      | {
+          bench?: {
+            passed?: boolean
+            overall_score?: number
+            six_dimension?: SixDimensionReport | null
+            six_dimension_llm_meta?: { llm_error?: string } | null
+          } | null
+        }
+      | undefined
+    const bench = res?.bench
+    if (!bench || typeof bench !== 'object') return
+    benchTested.value = true
+    if (bench.six_dimension) benchReport.value = bench.six_dimension
+    benchLlmError.value = String(bench.six_dimension_llm_meta?.llm_error || '')
+    if (bench.passed === false) {
+      benchError.value = `基准测试未通过（得分 ${Number(bench.overall_score ?? 0).toFixed(1)}）`
+    }
+  } catch {
+    // 读取历史记录失败不阻塞页面
+  }
 }
 
 async function loadHistory() {
@@ -558,6 +592,12 @@ async function openHistoryItem(item: EmployeeDraftHistoryItem) {
     }
     if (detail?.brief || item.brief) requirement.value = detail?.brief || item.brief
     restoreMemoriesFromManifest(store.employeeDraftStatus.manifest)
+    const mf = store.employeeDraftStatus.manifest as Record<string, unknown> | null
+    const empId = String(mf?.id || '').trim()
+    if (empId) {
+      onboardEmployeeId.value = empId
+      void loadBenchRecord(empId)
+    }
     activeTab.value = 'draft'
   } catch (e: unknown) {
     historyError.value = `打开历史草稿失败：${e instanceof Error ? e.message : String(e)}`

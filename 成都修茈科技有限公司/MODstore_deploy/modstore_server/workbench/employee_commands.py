@@ -104,7 +104,46 @@ async def employee_bench_test(
             bench_llm_override=(prov, mdl),
             per_dimension_ids=body.per_dimension_ids,
         )
+    _save_bench_record(ports, employee_id, report)
     return {"ok": True, "employee_id": employee_id, **report}
+
+
+def _bench_record_path(ports, employee_id: str):
+    return ports.library() / employee_id / "bench_report.json"
+
+
+def _save_bench_record(ports, employee_id: str, report: dict) -> None:
+    import time
+
+    try:
+        path = _bench_record_path(ports, employee_id)
+        if not path.parent.is_dir():
+            return
+        payload = {"employee_id": employee_id, "saved_at": int(time.time()), "bench": report}
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except RECOVERABLE_ERRORS:
+        pass
+
+
+async def employee_bench_report(
+    employee_id: str = "",
+    user: User = Depends(_get_current_user),
+    *,
+    ports: EmployeeCommandPorts,
+):
+    eid = (employee_id or "").strip()
+    if not eid:
+        raise HTTPException(400, "employee_id 不能为空")
+    path = _bench_record_path(ports, eid)
+    if not path.is_file():
+        return {"ok": True, "employee_id": eid, "bench": None}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(500, f"基准测试记录读取失败: {exc}") from exc
+    if not isinstance(data, dict):
+        return {"ok": True, "employee_id": eid, "bench": None}
+    return {"ok": True, "employee_id": eid, **data}
 
 
 async def employee_publish(
@@ -247,6 +286,7 @@ async def employee_sync_test(
             bench_llm_override=(prov, mdl),
             per_dimension_ids=body.per_dimension_ids,
         )
+    _save_bench_record(ports, employee_id, report)
     if not report.get("passed"):
         return {
             "ok": False,

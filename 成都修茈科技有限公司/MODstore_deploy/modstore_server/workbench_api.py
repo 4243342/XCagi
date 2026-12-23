@@ -682,6 +682,16 @@ async def employee_bench_test(body: EmployeeBenchRequest, user: User = Depends(_
     return await employee_commands.employee_bench_test(body, user, ports=_command_ports())
 
 
+@router.get("/employee-bench-report", summary="读取员工最近一次基准测试记录")
+async def employee_bench_report(
+    employee_id: str = "",
+    user: User = Depends(_get_current_user),
+):
+    return await employee_commands.employee_bench_report(
+        employee_id, user, ports=_command_ports()
+    )
+
+
 @router.post("/employee-publish", summary="员工包上架到商店目录")
 async def employee_publish(body: EmployeePublishRequest, user: User = Depends(_get_current_user)):
     """

@@ -1,6 +1,8 @@
 import { req, authHeaders } from './shared'
 
 export const workbenchEmployee = {
+  employeeBenchReport: (employeeId: string) =>
+    req(`/api/workbench/employee-bench-report?employee_id=${encodeURIComponent(employeeId)}`),
   employeeBenchTest: (employeeId: string, provider?: string, model?: string) =>
     req('/api/workbench/employee-bench-test', {
       method: 'POST',

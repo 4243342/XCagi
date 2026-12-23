@@ -27,6 +27,7 @@ vi.mock('../../api', () => ({
     knowledgeUploadDocument: (...args: unknown[]) => uploadDocument(...args),
     employeeBindKnowledge: (...args: unknown[]) => bindKnowledge(...args),
     employeeSyncTest: (...args: unknown[]) => syncTest(...args),
+    employeeBenchReport: vi.fn().mockResolvedValue({ ok: true, bench: null }),
     llmResolveChatDefault: (...args: unknown[]) => resolveChatDefault(...args),
     llmChat: (...args: unknown[]) => llmChat(...args),
     employeeAiDraftHistory: (...args: unknown[]) => draftHistory(...args),
