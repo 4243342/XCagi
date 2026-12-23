@@ -62,6 +62,17 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.text()).toContain('您好，请提供订单号，我帮您查询。')
   })
 
+  it('员工回复的 Markdown 星号加粗正常渲染而不是显示原始星号', async () => {
+    llmChat.mockResolvedValue({ content: '**先说我的判断**，再给出建议。' })
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    await wrapper.find('.emp-debug__input').setValue('帮我判断一下')
+    await wrapper.find('.emp-debug__send').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.emp-debug__markdown strong').text()).toBe('先说我的判断')
+    expect(wrapper.text()).not.toContain('**')
+  })
+
   it('调试预览禁止工具 JSON 并在模型仍返回时重试为自然语言', async () => {
     const toolJson =
       '{"id":"call_1","name":"list_workspace_dir","arguments":{"path":"."},"status":"completed","result":"工具执行完成"}'

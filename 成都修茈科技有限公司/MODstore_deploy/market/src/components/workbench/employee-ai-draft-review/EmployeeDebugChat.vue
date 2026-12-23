@@ -5,6 +5,7 @@
  * - 让 AI 修改：用户用自然语言提修改意见，AI 重写员工工作说明并回显改动说明。
  */
 import { nextTick, ref } from 'vue'
+import MessageBody from '../MessageBody.vue'
 import { api } from '../../../api'
 import { authJsonHeaders } from './employeeDraftReviewHelpers'
 import type { DraftForm } from './employeeDraftReviewHelpers'
@@ -345,7 +346,8 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
             {{ m.mode === 'adjust' ? 'AI' : '员' }}
           </span>
           <div class="emp-debug__bubble" :class="`emp-debug__bubble--${m.role}`">
-            <span class="emp-debug__bubble-text">{{ m.content }}</span>
+            <span v-if="m.role === 'user'" class="emp-debug__bubble-text">{{ m.content }}</span>
+            <MessageBody v-else class="emp-debug__markdown" :content="m.content" />
             <span v-if="m.changed" class="emp-debug__changed">已更新工作说明</span>
           </div>
         </div>
@@ -410,6 +412,36 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.emp-debug__markdown {
+  display: block;
+  font: inherit;
+  line-height: 1.55;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+.emp-debug__markdown :deep(p) {
+  margin: 0 0 0.55em;
+}
+
+.emp-debug__markdown :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.emp-debug__markdown :deep(strong) {
+  font-weight: 700;
+}
+
+.emp-debug__markdown :deep(ul),
+.emp-debug__markdown :deep(ol) {
+  margin: 0.35em 0;
+  padding-left: 1.3em;
+}
+
+.emp-debug__markdown :deep(code) {
+  font-size: 0.92em;
 }
 
 .emp-debug__back {
