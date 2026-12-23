@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /**
  * AI 员工草稿调试空间（微信式对话）：
- * 试用员工：用户以客户视角提问，模型按员工当前工作说明与基础记忆回答，查看效果。
- * 工作说明的修改统一走草稿页的「AI 优化」。
+ * - 试用员工：用户以客户视角提问，模型按员工当前工作说明与基础记忆回答，查看效果。
+ * - 让 AI 修改：用户用自然语言提修改意见，AI 重写员工工作说明并回显改动说明。
  */
 import { nextTick, ref } from 'vue'
 import MessageBody from '../MessageBody.vue'
 import { api } from '../../../api'
+import { authJsonHeaders } from './employeeDraftReviewHelpers'
 import type { DraftForm } from './employeeDraftReviewHelpers'
 
 interface PreviewMemory {
@@ -16,26 +17,32 @@ interface PreviewMemory {
   enabled?: boolean
 }
 
-type DebugRole = 'user' | 'employee'
+type DebugMode = 'employee' | 'adjust'
+type DebugRole = 'user' | 'employee' | 'ai' | 'system'
 
 interface DebugMessage {
   id: string
   role: DebugRole
+  mode: DebugMode
   content: string
+  changed?: boolean
 }
 
 const props = withDefaults(
   defineProps<{
     draft: DraftForm
     memories?: PreviewMemory[]
+    saveManifest?: () => Promise<{ ok: boolean; error?: string; version?: string }>
   }>(),
-  { memories: () => [] },
+  { memories: () => [], saveManifest: undefined },
 )
 
 const emit = defineEmits<{
   (e: 'back'): void
+  (e: 'update-system-prompt', prompt: string): void
 }>()
 
+const mode = ref<DebugMode>('employee')
 const input = ref('')
 const sending = ref(false)
 const messages = ref<DebugMessage[]>([])
@@ -55,6 +62,18 @@ function scrollToBottom() {
 function appendMessage(msg: Omit<DebugMessage, 'id'>) {
   messages.value.push({ ...msg, id: msgId() })
   scrollToBottom()
+}
+
+function switchMode(next: DebugMode) {
+  if (sending.value || mode.value === next) return
+  mode.value = next
+  if (messages.value.length) {
+    appendMessage({
+      role: 'system',
+      mode: next,
+      content: next === 'employee' ? '已切换到「试用员工」' : '已切换到「让 AI 修改」',
+    })
+  }
 }
 
 function employeeName(): string {
@@ -122,6 +141,7 @@ async function askEmployee(): Promise<string> {
   const history = messages.value
     .filter(
       (m) =>
+        m.mode === 'employee' &&
         (m.role === 'user' || m.role === 'employee') &&
         !(m.role === 'employee' && looksLikeToolPayload(m.content)),
     )
@@ -157,6 +177,45 @@ async function askEmployee(): Promise<string> {
   return content
 }
 
+async function refineEmployee(instruction: string): Promise<{ improved_prompt: string; diff_explanation?: string }> {
+  const currentPrompt =
+    String(props.draft.systemPrompt || '').trim() || buildPreviewSystemPrompt()
+  const skills = (props.draft.skills || [])
+    .map((s) => `${String(s.name || '').trim()}（${String(s.brief || '').trim()}）`)
+    .filter((line) => line !== '（）')
+    .join('、')
+  const memories = (props.memories || [])
+    .filter((m) => m.enabled !== false && String(m.content || '').trim())
+    .map((m) => `${String(m.title || '').trim()}: ${String(m.content || '').trim()}`)
+    .join('；')
+  const roleContext = [
+    `${employeeName()} / ${props.draft.role || ''} - ${props.draft.scenario || ''}`.trim(),
+    props.draft.industry ? `行业：${props.draft.industry}` : '',
+    skills ? `技能：${skills}` : '',
+    memories ? `基础记忆：${memories}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1500)
+  const res = await fetch('/api/workbench/employee-ai/refine-prompt', {
+    method: 'POST',
+    headers: authJsonHeaders(),
+    body: JSON.stringify({
+      current_prompt: currentPrompt,
+      instruction,
+      role_context: roleContext,
+    }),
+  })
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(body?.detail || `HTTP ${res.status}`)
+  }
+  const data = (await res.json()) as { improved_prompt?: unknown; diff_explanation?: unknown }
+  const improved = String(data?.improved_prompt || '').trim()
+  if (!improved) throw new Error('AI 没有返回可用的修改结果')
+  return { improved_prompt: improved, diff_explanation: String(data?.diff_explanation || '').trim() }
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
@@ -164,18 +223,59 @@ function errText(e: unknown): string {
 async function send() {
   const text = input.value.trim()
   if (!text || sending.value) return
+  const currentMode = mode.value
   input.value = ''
-  appendMessage({ role: 'user', content: text })
+  appendMessage({ role: 'user', mode: currentMode, content: text })
   sending.value = true
   try {
-    const reply = await askEmployee()
-    appendMessage({
-      role: 'employee',
-      content: reply || '（员工没有返回内容，请再试一次）',
-    })
+    if (currentMode === 'employee') {
+      const reply = await askEmployee()
+      appendMessage({
+        role: 'employee',
+        mode: 'employee',
+        content: reply || '（员工没有返回内容，请再试一次）',
+      })
+    } else {
+      const result = await refineEmployee(text)
+      emit('update-system-prompt', result.improved_prompt)
+      appendMessage({
+        role: 'ai',
+        mode: 'adjust',
+        content: result.diff_explanation || '已按你的要求更新了员工的工作说明。',
+        changed: true,
+      })
+      if (props.saveManifest) {
+        const saved = await props.saveManifest().catch((e: unknown) => ({
+          ok: false,
+          error: errText(e),
+          version: undefined as string | undefined,
+        }))
+        if (!saved.ok) {
+          appendMessage({
+            role: 'system',
+            mode: 'adjust',
+            content: `修改已生效，但保存草稿失败：${saved.error || '未知错误'}`,
+          })
+        } else {
+          const versionText = saved.version ? `并保存草稿（v${saved.version}）` : ''
+          appendMessage({
+            role: 'system',
+            mode: 'adjust',
+            content: `已更新员工工作说明${versionText}，可切回「试用员工」看看效果。`,
+          })
+        }
+      } else {
+        appendMessage({
+          role: 'system',
+          mode: 'adjust',
+          content: '已更新员工工作说明，可切回「试用员工」看看效果。',
+        })
+      }
+    }
   } catch (e: unknown) {
     appendMessage({
-      role: 'employee',
+      role: currentMode === 'employee' ? 'employee' : 'ai',
+      mode: currentMode,
       content: `出错了：${errText(e)}`,
     })
   } finally {
@@ -190,7 +290,7 @@ function onEnter(e: KeyboardEvent) {
   void send()
 }
 
-defineExpose({ input, messages, sending, send })
+defineExpose({ mode, input, messages, sending, send, switchMode })
 </script>
 
 <template>
@@ -204,29 +304,59 @@ defineExpose({ input, messages, sending, send })
         </div>
       </div>
       <div class="emp-debug__modes" role="tablist" aria-label="调试模式">
-        <span class="emp-debug__mode emp-debug__mode--active" role="tab" aria-selected="true">试用员工</span>
+        <button
+          type="button"
+          role="tab"
+          class="emp-debug__mode"
+          :class="{ 'emp-debug__mode--active': mode === 'employee' }"
+          :aria-selected="mode === 'employee'"
+          @click="switchMode('employee')"
+        >
+          试用员工
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="emp-debug__mode"
+          :class="{ 'emp-debug__mode--active': mode === 'adjust' }"
+          :aria-selected="mode === 'adjust'"
+          @click="switchMode('adjust')"
+        >
+          让 AI 修改
+        </button>
       </div>
     </header>
 
     <div ref="threadRef" class="emp-debug__thread" aria-live="polite">
       <p v-if="!messages.length" class="emp-debug__hint">
-        直接用问题试试「{{ employeeName() }}」的回复效果；想改工作说明可返回草稿点「AI 优化」。
+        {{
+          mode === 'employee'
+            ? `直接用问题试试「${employeeName()}」的回复效果；不满意可切到「让 AI 修改」告诉它怎么改。`
+            : '告诉 AI 想怎么改这位员工，例如“回答更简短”“超过 500 元的退款必须转人工”。'
+        }}
       </p>
       <template v-for="m in messages" :key="m.id">
+        <div v-if="m.role === 'system'" class="emp-debug__system">{{ m.content }}</div>
         <div
+          v-else
           class="emp-debug__row"
           :class="m.role === 'user' ? 'emp-debug__row--user' : 'emp-debug__row--ai'"
         >
-          <span v-if="m.role !== 'user'" class="emp-debug__avatar" aria-hidden="true">员</span>
+          <span v-if="m.role !== 'user'" class="emp-debug__avatar" aria-hidden="true">
+            {{ m.mode === 'adjust' ? 'AI' : '员' }}
+          </span>
           <div class="emp-debug__bubble" :class="`emp-debug__bubble--${m.role}`">
             <span v-if="m.role === 'user'" class="emp-debug__bubble-text">{{ m.content }}</span>
             <MessageBody v-else class="emp-debug__markdown" :content="m.content" />
+            <span v-if="m.changed" class="emp-debug__changed">已更新工作说明</span>
           </div>
         </div>
       </template>
       <div v-if="sending" class="emp-debug__row emp-debug__row--ai">
-        <span class="emp-debug__avatar" aria-hidden="true">员</span>
-        <div class="emp-debug__bubble emp-debug__bubble--employee emp-debug__typing">员工正在回复…</div>
+        <span class="emp-debug__avatar" aria-hidden="true">{{ mode === 'adjust' ? 'AI' : '员' }}</span>
+        <div class="emp-debug__bubble emp-debug__bubble--ai emp-debug__typing">
+          {{ mode === 'adjust' ? 'AI 正在修改…' : '员工正在回复…' }}
+        </div>
       </div>
     </div>
 
@@ -235,7 +365,11 @@ defineExpose({ input, messages, sending, send })
         v-model="input"
         class="emp-debug__input"
         rows="2"
-        placeholder="输入你想问员工的问题…（Enter 发送，Shift+Enter 换行）"
+        :placeholder="
+          mode === 'employee'
+            ? '输入你想问员工的问题…（Enter 发送，Shift+Enter 换行）'
+            : '说说你想怎么改这位员工…（Enter 发送，Shift+Enter 换行）'
+        "
         :disabled="sending"
         @keydown.enter.exact="onEnter"
       />
@@ -394,6 +528,17 @@ defineExpose({ input, messages, sending, send })
   padding: 0 16px;
 }
 
+.emp-debug__system {
+  align-self: center;
+  font-size: 11px;
+  color: var(--wb-text-muted, #6b7280);
+  background: rgba(0, 0, 0, 0.05);
+  padding: 3px 10px;
+  border-radius: 999px;
+  max-width: 90%;
+  text-align: center;
+}
+
 .emp-debug__row {
   display: flex;
   align-items: flex-start;
@@ -440,11 +585,22 @@ defineExpose({ input, messages, sending, send })
   border-top-right-radius: 3px;
 }
 
-.emp-debug__bubble--employee {
+.emp-debug__bubble--employee,
+.emp-debug__bubble--ai {
   background: var(--wb-surface-elevated, #ffffff);
   color: var(--wb-text-primary, #1f2328);
   border-top-left-radius: 3px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.emp-debug__changed {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
+  color: var(--wb-accent-primary, #4f46e5);
 }
 
 .emp-debug__typing {

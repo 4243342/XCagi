@@ -10,7 +10,9 @@
       v-if="debugOpen"
       :draft="draft"
       :memories="memories"
+      :save-manifest="saveManifest"
       @back="debugOpen = false"
+      @update-system-prompt="onUpdateSystemPrompt"
     />
 
     <template v-else>
@@ -207,7 +209,7 @@ const { jsonEditTarget, jsonEditContent, jsonEditError, v2Override, editV2Json, 
 
 const { refineLoading, refineError, refineDiff, openRefinePrompt } = usePromptRefine(draft)
 
-const { publishLoading, publishError, publish } = useDraftPublish({
+const { publishLoading, publishError, publish, saveManifest } = useDraftPublish({
   status,
   draft,
   v2Override,
@@ -219,6 +221,10 @@ const { publishLoading, publishError, publish } = useDraftPublish({
 async function enterDebug() {
   const ok = await publish()
   if (ok) debugOpen.value = true
+}
+
+function onUpdateSystemPrompt(prompt: string) {
+  draft.value.systemPrompt = prompt
 }
 </script>
 
