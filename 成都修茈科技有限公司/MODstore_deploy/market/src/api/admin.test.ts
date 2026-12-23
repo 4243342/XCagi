@@ -55,6 +55,19 @@ describe('admin API', () => {
     expect(m).toHaveBeenCalledWith('/api/admin/catalog?limit=10&offset=5')
   })
 
+  it('adminListCatalog with status filter', async () => {
+    await admin.adminListCatalog(50, 0, 'under_review')
+    expect(m).toHaveBeenCalledWith('/api/admin/catalog?limit=50&offset=0&status=under_review')
+  })
+
+  it('adminReviewCatalog posts action and note', async () => {
+    await admin.adminReviewCatalog(42, 'approve', 'ok')
+    expect(m).toHaveBeenCalledWith('/api/admin/catalog/42/review', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'approve', note: 'ok' }),
+    })
+  })
+
   it('adminDeleteCatalog', async () => {
     await admin.adminDeleteCatalog(42)
     expect(m).toHaveBeenCalledWith('/api/admin/catalog/42', expect.objectContaining({ method: 'DELETE' }))

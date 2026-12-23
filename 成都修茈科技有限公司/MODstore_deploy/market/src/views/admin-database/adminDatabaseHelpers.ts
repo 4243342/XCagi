@@ -43,6 +43,11 @@ export interface CatalogRow {
   price: number
   downloads?: number
   created_at?: string
+  artifact?: string
+  is_public?: boolean
+  compliance_status?: string
+  author_name?: string
+  delist_reason?: string
 }
 
 export interface TransactionRow {

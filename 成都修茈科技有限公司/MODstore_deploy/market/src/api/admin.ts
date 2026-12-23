@@ -15,6 +15,10 @@ interface AdminCatalogRow extends Record<string, unknown> {
   price: number
   downloads?: number
   created_at?: string
+  artifact?: string
+  is_public?: boolean
+  compliance_status?: string
+  author_name?: string
 }
 
 interface AdminTransactionRow extends Record<string, unknown> {
@@ -65,7 +69,15 @@ export const admin = {
   adminSaveVectorSettings: (data: Record<string, unknown>) =>
     req('/api/admin/vector-settings', { method: 'PUT', body: JSON.stringify(data || {}) }),
   adminUpload: (formData: FormData) => req('/api/admin/catalog', { method: 'POST', body: formData }),
-  adminListCatalog: (limit = 200, offset = 0) => req<{ items?: AdminCatalogRow[] }>(`/api/admin/catalog?limit=${limit}&offset=${offset}`),
+  adminListCatalog: (limit = 200, offset = 0, status = '') =>
+    req<{ items?: AdminCatalogRow[] }>(
+      `/api/admin/catalog?limit=${limit}&offset=${offset}${status ? `&status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  adminReviewCatalog: (id: number, action: 'approve' | 'restrict' | 'delist' | 'restore', note = '') =>
+    req(`/api/admin/catalog/${encodeURIComponent(String(id))}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ action, note }),
+    }),
   adminDeleteCatalog: (id: string | number) => req(`/api/admin/catalog/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
   adminDeleteEmployeePack: (pkgId: string) => req(`/api/admin/employee-packs/${encodeURIComponent(pkgId)}`, { method: 'DELETE' }),
   adminPurgeAllEmployeePacks: () => req('/api/admin/employee-packs/purge-all', { method: 'POST' }),
