@@ -33,13 +33,18 @@ class CatalogRow(Protocol):
 
 
 def employee_commerce(
-    db: Session, pack_id: str, user: User, price: Decimal | None = None
+    db: Session,
+    pack_id: str,
+    user: User,
+    price: Decimal | None = None,
+    *,
+    allow_restricted: bool = False,
 ) -> dict[str, Any]:
     """Only an explicit listing price may change a published employee's price."""
     row = db.query(CatalogItem).filter_by(pkg_id=pack_id).first()
     if row and row.author_id != user.id:
         raise HTTPException(403, "请使用原作者账号更新员工包")
-    if row and row.compliance_status in ("restricted", "delisted"):
+    if not allow_restricted and row and row.compliance_status in ("restricted", "delisted"):
         raise HTTPException(409, "请先联系管理员核对商品限制")
     current = row.price if row else None
     amount = float(price if price is not None else current or 0)
@@ -105,7 +110,7 @@ def _refresh_employee_pack_catalog_zip(db: Session, user: User, pack_dir: Path) 
 
     raw = _load_registry_aligned_employee_manifest(pack_dir, pack_dir.name)
     pack_id = str(raw.get("id") or pack_dir.name).strip() or pack_dir.name
-    commerce = employee_commerce(db, pack_id, user)
+    commerce = employee_commerce(db, pack_id, user, allow_restricted=True)
     mf_path = pack_dir / "manifest.json"
     mf_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
