@@ -1,0 +1,246 @@
+(function () {
+  'use strict';
+
+  const CATEGORY_LABELS = {
+    customer: 'Customer & support',
+    office: 'Office & documents',
+    it: 'IT & data',
+    manufacturing: 'Manufacturing & planning',
+    quality: 'Quality & compliance',
+    supply: 'Supply chain & inventory',
+    finance: 'Finance & operations'
+  };
+  const CATEGORY_ORDER = ['manufacturing', 'quality', 'supply', 'finance', 'office', 'it', 'customer'];
+
+  const INDUSTRY_MAP = {
+    '制造业': { key: 'manufacturing', label: 'Manufacturing' },
+    '通用': { key: 'general', label: 'General' },
+    'AI/ERP governance': { key: 'ai-erp', label: 'AI/ERP governance' }
+  };
+
+  const LICENSE_LABELS = {
+    personal: 'Personal',
+    enterprise: 'Enterprise'
+  };
+
+  const ACRONYMS = {
+    api: 'API', erp: 'ERP', mes: 'MES', oee: 'OEE', spc: 'SPC', cpk: 'CPK', ppk: 'PPK',
+    fai: 'FAI', iqc: 'IQC', ecn: 'ECN', bom: 'BOM', sop: 'SOP', mrp: 'MRP', mps: 'MPS',
+    rfq: 'RFQ', qms: 'QMS', jsa: 'JSA', ocr: 'OCR', iiot: 'IIoT', ai: 'AI', qa: 'QA',
+    ppt: 'PPT', excel: 'Excel', csv: 'CSV', pdf: 'PDF', word: 'Word',
+    iatf16949: 'IATF 16949', iso9001: 'ISO 9001', iso14001: 'ISO 14001', '8d': '8D'
+  };
+
+  const TITLE_OVERRIDES = {
+    'ecommerce-after-sales-agent': 'E-commerce After-Sales Agent',
+    'enterprise-knowledge-qa': 'Enterprise Knowledge QA',
+    'autonomy-gap-analyst': 'Autonomy Gap Analyst',
+    'xcagi-host-foundation-employee': 'XCAGI Host Foundation'
+  };
+
+  const EN_SUMMARIES = {
+    'ecommerce-after-sales-agent': 'Answers order-tracking and seven-day return questions automatically, and hands refund, compensation, or upset-customer cases to a person.',
+    'xcagi-host-foundation-employee': 'Pre-installed host foundation that provisions bridge Mods for chat, ERP, approvals, and customer service.',
+    'enterprise-knowledge-qa': 'Answers questions using your company knowledge base.',
+    'alert-summarizer': 'Aggregates alerts, removes noise, and assigns severity levels.',
+    'api-log-analyst': 'Analyzes API errors and performance issues.',
+    'report-automator': 'Designs scheduled reports and automated reporting workflows.',
+    'data-quality-inspector': 'Defines and checks data-quality rules.',
+    'iiot-onboarding': 'Plans equipment data collection and IIoT onboarding.',
+    'erp-reconciler': 'Reconciles ERP records against business systems.',
+    'mes-data-validator': 'Checks MES data for consistency and completeness.',
+    'customer-audit-preparer': 'Prepares customer-audit documents and an on-site corrective-action checklist.',
+    'cashflow-forecaster': 'Forecasts short-term cash flow and funding gaps.',
+    'budget-execution-analyst': 'Tracks budget execution and variance.',
+    'order-margin-analyst': 'Calculates order margin and contribution.',
+    'labor-productivity-analyst': 'Analyzes labor productivity and staffing levels.',
+    'scrap-loss-analyst': 'Analyzes scrap and rework losses.',
+    'product-cost-breakdown': 'Breaks down product cost structure.',
+    'cost-variance-analyst': 'Analyzes volume, price, and efficiency variances.',
+    'standard-cost-accountant': 'Calculates standard product costs.',
+    'regulation-compliance-checker': 'Checks compliance with safety and environmental regulations.',
+    'carbon-accountant': 'Accounts for Scope 1, 2, and 3 carbon emissions.',
+    'energy-consumption-analyst': 'Analyzes energy use and energy-saving opportunities.',
+    'emission-analyst': 'Analyzes environmental emission data and compliance.',
+    'material-price-tracker': 'Tracks raw-material prices and produces a briefing.',
+    'procurement-cost-reducer': 'Identifies procurement cost-reduction opportunities.',
+    'supplier-risk-profiler': 'Assesses supplier operating, delivery, and compliance risk.',
+    'contract-clause-reviewer': 'Reviews key risk clauses in procurement contracts.',
+    'supplier-performance': 'Evaluates supplier delivery, quality, and service performance.',
+    'mrp-demand-aggregator': 'Aggregates net demand and produces purchase recommendations.',
+    'slow-moving-analyst': 'Identifies slow-moving inventory and disposal options.',
+    'customs-doc-writer': 'Prepares customs documents and checks consistency.',
+    'transport-scheduler': 'Optimizes vehicle and transport-route scheduling.',
+    'shipment-reconciler': 'Reconciles shipments, receipts, and invoicing data.',
+    'barcode-label-verifier': 'Validates barcode content, format, and readability.',
+    'pick-path-optimizer': 'Optimizes picking sequence and routes.',
+    'slotting-optimizer': 'Optimizes bin and slotting allocation.',
+    'safety-stock-calculator': 'Calculates safety stock and replenishment parameters.',
+    'inventory-turnover-analyst': 'Analyzes inventory turnover and mix.',
+    'maintenance-knowledge-base': 'Captures repair knowledge and answers maintenance questions.',
+    'equipment-risk-rater': 'Rates equipment failure risk and impact.',
+    'downtime-loss-analyst': 'Analyzes downtime causes and loss distribution.',
+    'oee-analyst': 'Calculates OEE and breaks down losses.',
+    'spare-parts-inventory': 'Sets spare-parts safety stock and replenishment recommendations.',
+    'vibration-diagnostician': 'Interprets vibration spectra and identifies fault types.',
+    'predictive-maintenance-analyst': 'Assesses equipment risk from history and sensor data.',
+    'complaint-rootcause': 'Analyzes customer-complaint root causes and recommends closed-loop actions.',
+    'quality-cost-analyst': 'Accounts for prevention, appraisal, internal, and external failure costs.',
+    'defect-image-screener': 'Classifies defect images and flags suspected defects.',
+    'cpk-analyst': 'Calculates and interprets process capability (CPK/PPK).',
+    'spc-analyst': 'Generates control charts and flags out-of-control patterns.',
+    'fai-comparator': 'Compares first-article measurements against drawings and specifications.',
+    'material-substitution-advisor': 'Proposes material substitutions with risk notes.',
+    'ecn-impact-analyst': 'Assesses ECN impact on materials, inventory, and production.',
+    'drawing-ocr-reader': 'Extracts text, dimensions, and technical requirements from drawings.',
+    'standard-time-analyst': 'Calculates and validates standard work hours.',
+    'bottleneck-analyst': 'Finds production-line bottlenecks and improvement options.',
+    'rush-order-impact': 'Assesses how rush orders affect existing orders.',
+    'multi-plant-coordinator': 'Allocates orders and capacity across multiple plants.',
+    'changeover-optimizer': 'Reduces changeover losses and optimizes changeover sequence.',
+    'delivery-commitment': 'Evaluates order delivery commitments and risk.',
+    'capacity-load-analyst': 'Calculates capacity load and locates bottlenecks.',
+    'shopfloor-scheduler': 'Breaks MPS into machine and team schedules for daily execution.',
+    'mps-planner': 'Builds monthly and weekly master production plans balancing demand, capacity, and inventory.',
+    'data-dictionary': 'Maintains field dictionary, sources, and quality rules.',
+    'metric-dictionary': 'Standardizes definitions for operating and production metrics.',
+    'archive-clerk': 'Sets up archive classification, numbering, access, and disposal rules.',
+    'policy-reviser': 'Compares policy versions and produces a revision draft.',
+    'meeting-minutes-writer': 'Turns meeting notes into traceable minutes and action items.',
+    'training-material-writer': 'Generates role training materials, cases, and exercises.',
+    'management-review-writer': 'Summarizes management-review inputs into a report.',
+    'nonconformity-ledger': 'Logs, tracks, and verifies corrective actions for nonconformities.',
+    'iatf16949-doc-controller': 'Manages automotive quality-system documents and process-audit records.',
+    'iso14001-doc-controller': 'Manages environmental-system documents, aspects, and regulation lists.',
+    'iso9001-doc-controller': 'Manages quality-system document versions, distribution, and recall.',
+    'ops-daily-report': 'Summarizes operating metrics, exceptions, and next-day plans.',
+    'team-performance': 'Rates team performance on output, quality, safety, and attendance.',
+    'emergency-drill-writer': 'Creates emergency drill plans, scripts, and evaluation forms.',
+    'hazmat-ledger': 'Maintains hazardous-materials ledgers and stock movements.',
+    'incident-report-writer': 'Drafts incident investigation reports and corrective-action closure.',
+    'safety-trainer': 'Creates safety training slides and quizzes.',
+    'jsa-writer': 'Creates job safety analyses (JSA).',
+    'hazard-inspector': 'Inspects site hazards, grades risk, and drives corrective actions.',
+    'supplier-auditor': 'Creates supplier audit plans, checklists, and conclusions.',
+    'arrival-chaser': 'Tracks due orders and generates follow-up lists.',
+    'rfq-writer': 'Creates structured requests for quotation.',
+    'supplier-quote-compare': 'Normalizes and compares quotes from multiple suppliers.',
+    'cycle-count-planner': 'Creates cycle-count plans and analyzes variances.',
+    'maintenance-workorder': 'Turns repair requests into work orders and tracks them to acceptance.',
+    'inspection-planner': 'Creates daily, weekly, and monthly inspection plans and routes.',
+    'equipment-ledger': 'Maintains equipment files, service cycles, and spare parts.',
+    'qms-doc-writer': 'Generates ISO 9001 procedures and record forms.',
+    '8d-report-writer': 'Generates closed-loop quality reports in D1–D8 format.',
+    'patrol-inspector': 'Creates patrol routes, records findings, and grades exceptions.',
+    'iqc-recorder': 'Generates incoming-inspection records from sampling and inspection standards.',
+    'sop-writer': 'Creates work instructions with clear, trainable steps.',
+    'process-card-writer': 'Creates process cards covering steps, parameters, and inspection requirements.',
+    'tooling-ledger': 'Maintains tooling records and tracks inspection, life, and ownership.',
+    'routing-validator': 'Checks routing completeness, sequence, and resource matching.',
+    'bom-diff-analyst': 'Compares two BOM versions and lists changes and impact.',
+    'bom-structure-analyst': 'Parses BOM hierarchy, quantities, and scrap to output a structured BOM.',
+    'team-dispatch': 'Breaks work orders into team-executable tasks and creates dispatch sheets.',
+    'prod-daily-report': 'Summarizes output, yield, downtime, and exceptions in a daily production report.',
+    'autonomy-gap-analyst': 'Analyzes autonomy scorecard evidence and identifies the highest-priority capability gap without fabricating completion.',
+    'ppt-generate-employee': 'Creates multi-page presentations from scratch or enhances an uploaded PPTX with images and motion; outputs output.pptx.',
+    'ppt-full-read-employee': 'Reads PPT outline, body text, tables, and notes into structured JSON, and exports embedded images and speaker notes.',
+    'excel-generate-employee': 'Builds output.xlsx deterministically from uploaded JSON sheets or columns and rows without fabricating data.',
+    'excel-full-read-employee': 'Reads .xlsx and .xlsm sheets with automatic header detection and outputs structured workbook JSON.',
+    'csv-generate-employee': 'Writes output.csv deterministically from uploaded JSON columns and rows without fabricating data.',
+    'csv-full-read-employee': 'Parses uploaded CSV files into structured data.json with columns, rows, counts, and metadata.',
+    'pdf-generate-employee': 'Creates PDF documents from structured input.',
+    'pdf-full-read-employee': 'Extracts native PDF text, exports embedded images, and records document metadata and sources.',
+    'word-generate-employee': 'Generates generated_document.docx from structured JSON, plain text, or an optional template.',
+    'word-full-read-employee': 'Extracts paragraphs, tables, and styles from uploaded .docx files into document_full.json.'
+  };
+
+  function englishTitle(pkgId) {
+    if (TITLE_OVERRIDES[pkgId]) return TITLE_OVERRIDES[pkgId];
+    if (pkgId.endsWith('-generate-employee')) {
+      const base = pkgId.replace(/-generate-employee$/, '');
+      return `${englishTitle(base)} Generator`;
+    }
+    if (pkgId.endsWith('-full-read-employee')) {
+      const base = pkgId.replace(/-full-read-employee$/, '');
+      return `${englishTitle(base)} Reader`;
+    }
+    return pkgId.split('-').map((word) => {
+      const lower = word.toLowerCase();
+      if (ACRONYMS[lower]) return ACRONYMS[lower];
+      if (/^\d+[a-z]*$/i.test(word)) return word.toUpperCase();
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    }).join(' ');
+  }
+
+  function categoryFor(pkgId) {
+    if (['ecommerce-after-sales-agent', 'enterprise-knowledge-qa', 'complaint-rootcause'].includes(pkgId)) return 'customer';
+    if (/^(ppt|excel|csv|pdf|word)-/.test(pkgId) || ['archive-clerk', 'policy-reviser', 'meeting-minutes-writer', 'training-material-writer', 'management-review-writer'].includes(pkgId)) return 'office';
+    if (['alert-summarizer', 'api-log-analyst', 'report-automator', 'data-quality-inspector', 'iiot-onboarding', 'erp-reconciler', 'mes-data-validator', 'data-dictionary', 'metric-dictionary', 'autonomy-gap-analyst'].includes(pkgId)) return 'it';
+    if (/(supplier|contract-clause|procurement|inventory|slow-moving|safety-stock|cycle-count|customs|transport|shipment|barcode|pick-path|slotting|arrival|rfq|mrp-demand|material-price)/.test(pkgId)) return 'supply';
+    if (/(quality|defect|cpk|spc|fai|iqc|8d|sop|process-card|routing|bom|drawing|ecn|material-substitution|patrol|qms|iso9001|iso14001|iatf|nonconformity|management-review|customer-audit|regulation|hazmat|incident|emergency|safety|jsa|hazard)/.test(pkgId)) return 'quality';
+    if (/(cashflow|budget|margin|labor-productivity|scrap-loss|product-cost|cost-variance|standard-cost|carbon|energy|emission|ops-daily-report|team-performance)/.test(pkgId)) return 'finance';
+    return 'manufacturing';
+  }
+
+  function industryFor(raw) {
+    const mapped = INDUSTRY_MAP[raw];
+    if (mapped) return mapped;
+    const slug = String(raw || 'Other').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    return { key: `other-${slug || 'other'}`, label: raw || 'Other' };
+  }
+
+  function hashString(value) {
+    let hash = 0;
+    for (let i = 0; i < value.length; i += 1) {
+      hash = ((hash << 5) - hash + value.charCodeAt(i)) | 0;
+    }
+    return Math.abs(hash);
+  }
+
+  function avatarFor(seed) {
+    const number = (hashString(seed) % 100) + 1;
+    return `assets/en-market/avatars/avatar-${String(number).padStart(3, '0')}.jpg`;
+  }
+
+  function normalizeItem(raw) {
+    const pkgId = String(raw.pkg_id || raw.pkgId || '');
+    const id = String(raw.id != null ? raw.id : pkgId);
+    const price = Number(raw.price || 0);
+    const industry = industryFor(raw.industry);
+    const licenseKey = raw.security_level === 'enterprise' || raw.license_scope_label === '企业级' ? 'enterprise' : 'personal';
+    const title = englishTitle(pkgId);
+    return {
+      id,
+      pkgId,
+      title,
+      originalName: String(raw.name || title),
+      summary: EN_SUMMARIES[pkgId] || String(raw.description || ''),
+      originalDescription: String(raw.description || ''),
+      avatar: avatarFor(pkgId),
+      category: categoryFor(pkgId),
+      categoryLabel: CATEGORY_LABELS[categoryFor(pkgId)],
+      version: String(raw.version || ''),
+      price,
+      priceKey: price > 0 ? 'paid' : 'free',
+      priceLabel: price > 0 ? `¥${price}` : 'Free',
+      industryKey: industry.key,
+      industryLabel: industry.label,
+      licenseKey,
+      licenseLabel: LICENSE_LABELS[licenseKey],
+      approved: raw.compliance_status ? raw.compliance_status === 'approved' : true
+    };
+  }
+
+  window.XCAGICatalog = {
+    EN_SUMMARIES,
+    CATEGORY_LABELS,
+    CATEGORY_ORDER,
+    LICENSE_LABELS,
+    englishTitle,
+    categoryFor,
+    industryFor,
+    hashString,
+    avatarFor,
+    normalizeItem
+  };
+})();

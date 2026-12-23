@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Employee Resume — XCAGI</title>
+  <meta name="description" content="Live AI employee resume from the XCAGI marketplace. Review role summary, published capabilities, listing record and verification details.">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#eef2f7">
+  <link rel="canonical" href="https://xiu-ci.com/en-resume.html" id="canonicalLink">
+  <link rel="alternate" hreflang="en" href="https://xiu-ci.com/en.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://xiu-ci.com/">
+  <meta property="og:type" content="profile">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:site_name" content="XCAGI">
+  <meta property="og:title" content="AI Employee Resume — XCAGI">
+  <meta property="og:description" content="Review a live AI employee resume generated from the public XCAGI marketplace listing.">
+  <link rel="stylesheet" href="assets/en-market/resume.css">
+</head>
+<body>
+  <header class="resume-toolbar">
+    <a class="resume-back" href="en.html">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 18l-6-6 6-6"/></svg>
+      Back to AI employee marketplace
+    </a>
+    <div class="resume-toolbar-actions">
+      <button type="button" class="resume-tool-btn" id="copyResumeLink">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg>
+        Copy link
+      </button>
+      <button type="button" class="resume-tool-btn" id="printResume">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8V4h10v4"/><rect x="5" y="8" width="14" height="8" rx="2"/><path d="M7 14h10v6H7z"/></svg>
+        Print / Save PDF
+      </button>
+      <a class="resume-tool-btn resume-tool-btn--primary" id="marketLink" href="/market/ai-store">
+        Open in XCAGI Market
+      </a>
+    </div>
+  </header>
+
+  <main id="resumeRoot" class="resume-root" aria-live="polite">
+    <section class="resume-state" id="resumeLoading">
+      <div class="resume-spinner" aria-hidden="true"></div>
+      <h1>Loading AI employee resume</h1>
+      <p>Fetching live listing details from the XCAGI marketplace catalog…</p>
+    </section>
+  </main>
+
+  <div class="resume-toast" id="resumeToast" role="status" aria-live="polite" hidden></div>
+
+  <script src="assets/en-market/catalog-core.js" defer></script>
+  <script src="assets/en-market/resume.js" defer></script>
+</body>
+</html>

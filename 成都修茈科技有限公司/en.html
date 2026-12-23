@@ -28,7 +28,7 @@
         "name": "Are these real AI employees?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. This page reads live approved AI employee listings from the public XCAGI marketplace catalog API, including listing titles, descriptions, versions, licenses, publishers and capability tags. English display titles and summaries are localized on this page; some original listing fields may still appear in Chinese until translated."
+          "text": "Yes. This page reads live approved AI employee listings from the public XCAGI marketplace catalog API, including listing titles, descriptions, versions, licenses, publishers and capability tags. Each listing has an AI employee resume generated from those live fields. English display titles and summaries are localized on this page; some original listing fields may still appear in Chinese until translated."
         }
       },
       {
@@ -270,8 +270,8 @@
           </article>
           <article class="step-card">
             <div class="step-num">02</div>
-            <h3>Inspect the listing</h3>
-            <p>Review the description, version, publisher, capabilities and scope before deciding whether it fits the work.</p>
+            <h3>Inspect the resume</h3>
+            <p>Open the AI employee resume to review the role summary, capabilities, publisher, version, license and verification record.</p>
           </article>
           <article class="step-card">
             <div class="step-num">03</div>
@@ -332,7 +332,7 @@
         <div class="faq-list">
           <details open>
             <summary>Are these real AI employees?</summary>
-            <p>Yes. This page reads live approved AI employee listings from the public XCAGI marketplace catalog API. Names, descriptions, versions, licenses, publishers, counts and capability tags come from that catalog. English display titles and summaries are localized on this page; some original listing fields may still appear in Chinese until translated.</p>
+            <p>Yes. This page reads live approved AI employee listings from the public XCAGI marketplace catalog API. Names, descriptions, versions, licenses, publishers, counts and capability tags come from that catalog. Every listing has an AI employee resume generated from those live fields. English display titles and summaries are localized on this page; some original listing fields may still appear in Chinese until translated.</p>
           </details>
           <details>
             <summary>Can I install an AI employee from this page?</summary>
@@ -395,6 +395,7 @@
   </aside>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <script src="assets/en-market/catalog-core.js" defer></script>
   <script src="assets/en-market/market.js" defer></script>
 </body>
 </html>
