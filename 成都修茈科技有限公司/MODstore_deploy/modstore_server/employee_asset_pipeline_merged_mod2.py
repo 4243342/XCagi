@@ -112,6 +112,9 @@ def build_employee_pack_zip_from_dir(pack_id: str, pack_dir: _facade().Path) -> 
             if not path.is_file():
                 continue
             rel = path.relative_to(pack_dir).as_posix()
+            if rel == "bench_report.json":
+                # 基准测试记录是运行时产物，不能进入员工包，否则上架重建 zip 会与已存版本摘要冲突
+                continue
             if "__pycache__" in _facade().Path(rel).parts:
                 continue
             if _facade().Path(rel).suffix.lower() not in {

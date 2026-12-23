@@ -131,6 +131,24 @@ def test_directory_zip_contains_full_asset_pack(tmp_path):
     assert "asset-pack/backend/templates/template.xlsx" in names
 
 
+def test_directory_zip_excludes_bench_report(tmp_path):
+    from modstore_server.employee_asset_pipeline import build_employee_pack_zip_from_dir
+
+    pack = tmp_path / "asset-pack"
+    (pack / "backend" / "employees").mkdir(parents=True)
+    (pack / "manifest.json").write_text(json.dumps({"id": "asset-pack"}), encoding="utf-8")
+    (pack / "bench_report.json").write_text(json.dumps({"bench": {}}), encoding="utf-8")
+    (pack / "backend" / "employees" / "run.py").write_text("x = 1\n", encoding="utf-8")
+
+    raw = build_employee_pack_zip_from_dir("asset-pack", pack)
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        names = set(zf.namelist())
+
+    assert "asset-pack/manifest.json" in names
+    assert "asset-pack/backend/employees/run.py" in names
+    assert "asset-pack/bench_report.json" not in names
+
+
 @pytest.mark.xfail(strict=False, reason="employee_asset_pipeline pre-existing failures in CI")
 def test_attendance_prompt_generates_requested_pack_shape(tmp_path):
     from openpyxl import Workbook
