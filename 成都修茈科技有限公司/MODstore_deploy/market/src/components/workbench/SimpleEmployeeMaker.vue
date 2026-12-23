@@ -293,14 +293,23 @@
             :disabled="benchRunning || !onboardEmployeeId"
             @click="retryBenchmark"
           >
-            {{ benchRunning ? '评测中…' : benchTested ? '重新测试' : '开始基准测试' }}
+            {{ benchRunning ? `评测中 ${benchElapsed}s` : benchTested ? '重新测试' : '开始基准测试' }}
           </button>
         </div>
         <p v-if="!onboardEmployeeId" class="maker-hint">
           请先在「员工草稿」保存并发布一次员工，系统会自动执行基准测试。
         </p>
         <template v-else>
-          <p class="maker-bench__status">{{ benchStatusText }}</p>
+          <div v-if="benchRunning" class="maker-bench__running" role="status" aria-live="polite">
+            <span class="maker-bench__spinner" aria-hidden="true" />
+            <div class="maker-bench__running-body">
+              <strong>基准测试进行中 · 已耗时 {{ benchElapsed }}s</strong>
+              <p class="maker-hint">
+                正在依次执行：生成测试任务 → 执行测试任务并评分 → 六维质量评估。通常需要 30 秒到 3 分钟，请保持页面打开，完成后会自动展示报告。
+              </p>
+            </div>
+          </div>
+          <p v-else class="maker-bench__status">{{ benchStatusText }}</p>
           <p v-if="benchError" class="maker-error" role="alert">{{ benchError }}</p>
           <div v-if="benchReport" class="maker-bench__report">
             <EmployeeSixDimPanel :report="benchReport" title="" :show-grade-scale="true" />
@@ -481,6 +490,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   releaseWakeLock()
+  stopBenchTimer()
 })
 
 const agentLoop = useAgentLoop()
@@ -547,6 +557,7 @@ async function openHistoryItem(item: EmployeeDraftHistoryItem) {
       store.employeeDraftStatus.fatalError = '历史记录缺少草稿数据，请重新生成'
     }
     if (detail?.brief || item.brief) requirement.value = detail?.brief || item.brief
+    restoreMemoriesFromManifest(store.employeeDraftStatus.manifest)
     activeTab.value = 'draft'
   } catch (e: unknown) {
     historyError.value = `打开历史草稿失败：${e instanceof Error ? e.message : String(e)}`
@@ -725,9 +736,34 @@ const benchTested = ref(false)
 const benchError = ref('')
 const benchLlmError = ref('')
 const benchReport = ref<SixDimensionReport | null>(null)
+const benchElapsed = ref(0)
+let benchTimer: ReturnType<typeof setInterval> | null = null
+
+function stopBenchTimer() {
+  if (benchTimer) {
+    clearInterval(benchTimer)
+    benchTimer = null
+  }
+}
+
+function startBenchTimer() {
+  stopBenchTimer()
+  benchElapsed.value = 0
+  benchTimer = setInterval(() => {
+    benchElapsed.value += 1
+    if (benchRunning.value) {
+      patchOnboardStep('bench', {
+        status: 'running',
+        detail: `正在评测（生成测试任务 → 执行评分 → 六维评估），已耗时 ${benchElapsed.value}s，完成后自动展示报告…`,
+      })
+    }
+  }, 1000)
+}
 
 const benchStatusText = computed(() => {
-  if (benchRunning.value) return '正在执行基准测试（LLM 生成任务 + 执行评分），通常需要几十秒到数分钟…'
+  if (benchRunning.value) {
+    return `正在生成测试任务、执行评分并进行六维评估（通常 30 秒–3 分钟），已耗时 ${benchElapsed.value}s，请保持页面打开，完成后自动展示报告…`
+  }
   if (benchError.value) return `基准测试未通过：${benchError.value}`
   if (benchReport.value) {
     return `总分 ${benchReport.value.overall_score} · ${benchReport.value.overall_grade_label || benchReport.value.overall_grade || ''}${benchReport.value.passed ? '（通过）' : '（未通过）'}`
@@ -737,11 +773,13 @@ const benchStatusText = computed(() => {
 })
 
 function resetBenchmark() {
+  stopBenchTimer()
   benchRunning.value = false
   benchTested.value = false
   benchError.value = ''
   benchLlmError.value = ''
   benchReport.value = null
+  benchElapsed.value = 0
 }
 
 function resetOnboarding() {
@@ -846,7 +884,8 @@ async function runBenchmarkStep(id: string) {
   benchError.value = ''
   benchReport.value = null
   benchLlmError.value = ''
-  patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后保存到草稿库（不上架市场）…' })
+  startBenchTimer()
+  patchOnboardStep('bench', { status: 'running', detail: '正在评测（生成测试任务 → 执行评分 → 六维评估），已耗时 0s…' })
   patchOnboardStep('publish', { status: 'pending', detail: '' })
   patchOnboardStep('install', { status: 'pending', detail: '' })
   try {
@@ -905,6 +944,7 @@ async function runBenchmarkStep(id: string) {
     benchTested.value = true
   } finally {
     benchRunning.value = false
+    stopBenchTimer()
   }
 }
 
@@ -935,6 +975,28 @@ const memoryMessages = ref<ChatMessage[]>([
 ])
 const memoryDrafts = ref<MemoryEntry[]>([])
 const baseMemories = ref<MemoryEntry[]>([])
+
+function restoreMemoriesFromManifest(manifest: unknown) {
+  const v2 = (manifest as { employee_config_v2?: Record<string, unknown> } | null)
+    ?.employee_config_v2
+  const mem = v2 && typeof v2 === 'object' ? (v2.memory as Record<string, unknown> | undefined) : undefined
+  const list = mem && Array.isArray(mem.base_memories) ? mem.base_memories : []
+  const restored: MemoryEntry[] = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const content = String(row.content || '').trim()
+    if (!content) continue
+    restored.push({
+      id: `mem-${Date.now()}-${restored.length}-${Math.random().toString(36).slice(2, 6)}`,
+      title: String(row.title || '基础记忆').trim() || '基础记忆',
+      category: String(row.category || '事实').trim() || '事实',
+      content,
+      enabled: true,
+    })
+  }
+  if (restored.length) baseMemories.value = restored
+}
 const memoryBusy = ref(false)
 const memoryThinking = ref(false)
 const memoryError = ref('')
@@ -1937,6 +1999,43 @@ async function confirmMemories() {
 
 .maker-bench__report {
   margin-top: 0.65rem;
+}
+
+.maker-bench__running {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 0.65rem;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--maker-accent-soft);
+}
+
+.maker-bench__running-body strong {
+  font-size: 13px;
+  color: var(--maker-text);
+}
+
+.maker-bench__running-body .maker-hint {
+  margin: 4px 0 0;
+  line-height: 1.5;
+}
+
+.maker-bench__spinner {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--maker-accent-soft);
+  border-top-color: var(--maker-accent);
+  animation: maker-bench-spin 0.8s linear infinite;
+}
+
+@keyframes maker-bench-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .maker-history-list {

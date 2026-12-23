@@ -218,6 +218,7 @@ const { publishLoading, publishError, publish, saveManifest } = useDraftPublish(
   canPublish,
   emitPublished: (modId: string) => emit('published', modId),
   handoffWebhook: computed(() => props.handoffWebhook || ''),
+  memories: computed(() => props.memories || []),
 })
 
 async function enterDebug() {

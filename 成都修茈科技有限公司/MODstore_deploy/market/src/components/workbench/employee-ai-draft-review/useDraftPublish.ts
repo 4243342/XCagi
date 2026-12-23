@@ -14,13 +14,14 @@ interface UseDraftPublishCtx {
   canPublish: Ref<boolean>
   emitPublished: (modId: string) => void
   handoffWebhook?: Ref<string>
+  memories?: Ref<Array<{ title?: string; category?: string; content?: string; enabled?: boolean }>>
 }
 
 const HANDOFF_TRIGGER = '【转人工】'
 const HANDOFF_PROMPT_RULE = `${HANDOFF_TRIGGER}当问题超出已知资料范围、涉及退款/赔偿/报价/合同承诺/重大投诉，或用户明确要求人工时，必须在回复开头输出${HANDOFF_TRIGGER}标记，并用一句话说明原因和已收集的关键信息，等待人工接手。`
 
 export function useDraftPublish(ctx: UseDraftPublishCtx) {
-  const { status, draft, v2Override, canPublish, emitPublished, handoffWebhook } = ctx
+  const { status, draft, v2Override, canPublish, emitPublished, handoffWebhook, memories } = ctx
 
   const publishLoading = ref(false)
   const publishError = ref('')
@@ -46,6 +47,19 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
     if (v2Override.value.perception) v2.perception = v2Override.value.perception
     if (v2Override.value.memory) v2.memory = v2Override.value.memory
     if (v2Override.value.actions) v2.actions = v2Override.value.actions
+
+    const baseMemories = (memories?.value || [])
+      .filter((m) => m.enabled !== false && String(m.content || '').trim())
+      .map((m) => ({
+        title: String(m.title || '基础记忆').trim() || '基础记忆',
+        category: String(m.category || '事实').trim() || '事实',
+        content: String(m.content || '').trim(),
+      }))
+    if (baseMemories.length) {
+      const mem = (v2.memory as Record<string, unknown>) || {}
+      mem.base_memories = baseMemories
+      v2.memory = mem
+    }
 
     const cog = (v2.cognition as Record<string, unknown>) || {}
     const agent = (cog.agent as Record<string, unknown>) || {}
@@ -97,6 +111,7 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
         period: draft.value.pricingPeriod,
       }
     }
+    if (baseMemories.length) meta.base_memory_count = baseMemories.length
     v2.metadata = meta
     base.employee_config_v2 = v2
 
