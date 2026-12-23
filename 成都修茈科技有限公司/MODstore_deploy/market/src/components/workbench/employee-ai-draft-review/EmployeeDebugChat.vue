@@ -9,6 +9,8 @@ import MessageBody from '../MessageBody.vue'
 import { api } from '../../../api'
 import { authJsonHeaders } from './employeeDraftReviewHelpers'
 import type { DraftForm } from './employeeDraftReviewHelpers'
+import { parseMemorySuggestions } from '../simpleEmployeeMakerHelpers'
+import type { MemoryEntry } from '../simpleEmployeeMakerHelpers'
 
 interface PreviewMemory {
   title?: string
@@ -40,6 +42,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'back'): void
   (e: 'update-system-prompt', prompt: string): void
+  (e: 'add-memories', memories: MemoryEntry[]): void
 }>()
 
 const mode = ref<DebugMode>('employee')
@@ -62,6 +65,71 @@ function scrollToBottom() {
 function appendMessage(msg: Omit<DebugMessage, 'id'>) {
   messages.value.push({ ...msg, id: msgId() })
   scrollToBottom()
+}
+
+const memoryPanelOpen = ref(false)
+const memoryText = ref('')
+const memoryFiles = ref<File[]>([])
+const memoryBusy = ref(false)
+const memoryError = ref('')
+const memoryNotice = ref('')
+
+function onMemoryFileChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  memoryFiles.value = input.files ? Array.from(input.files) : []
+}
+
+async function importMemories() {
+  const text = memoryText.value.trim()
+  if ((!text && !memoryFiles.value.length) || memoryBusy.value) return
+  memoryBusy.value = true
+  memoryError.value = ''
+  memoryNotice.value = ''
+  try {
+    const blocks: string[] = []
+    if (text) blocks.push(`用户提供内容：\n${text.slice(0, 12000)}`)
+    for (const file of memoryFiles.value) {
+      const extracted = (await api.knowledgeExtractText(file)) as { text?: string } | undefined
+      const content = String(extracted?.text || '').trim()
+      if (content) blocks.push(`【资料：${file.name}】\n${content.slice(0, 6000)}`)
+    }
+    if (!blocks.length) throw new Error('没有读取到有效内容，请检查资料后重试')
+    const cfg = (await api.llmResolveChatDefault()) as { provider?: string; model?: string } | undefined
+    if (!cfg?.provider || !cfg?.model) {
+      throw new Error('未配置可用的大模型，请先在「资金与记录 → 大模型 API」中完成配置')
+    }
+    const raw = (await api.llmChat(
+      cfg.provider,
+      cfg.model,
+      [
+        {
+          role: 'system',
+          content:
+            '你是企业 AI 员工的基础记忆整理助手。请把用户提供的材料和对话整理成该员工的基础记忆条目，每条是员工应当长期记住的事实、规则、话术、FAQ 或禁用项。只输出 JSON 数组，不要输出其它内容，格式：[{"title":"标题","category":"事实|规则|话术|FAQ|禁用项","content":"一条具体、可直接使用的记忆内容"}]。清理重复和噪声，不要编造材料里没有的信息。',
+        },
+        { role: 'user', content: blocks.join('\n\n') },
+      ],
+      2000,
+    )) as { content?: unknown } | undefined
+    const parsed = parseMemorySuggestions(String(raw?.content || ''))
+    if (!parsed.length) throw new Error('AI 没有整理出可用的记忆条目，请补充材料后重试')
+    const now = Date.now()
+    const entries: MemoryEntry[] = parsed.map((m, i) => ({
+      id: `mem-${now.toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      title: m.title,
+      category: m.category,
+      content: m.content,
+      enabled: true,
+    }))
+    emit('add-memories', entries)
+    memoryNotice.value = `已自动整理并开启 ${entries.length} 条基础记忆，切回「试用员工」即可测试效果。`
+    memoryText.value = ''
+    memoryFiles.value = []
+  } catch (e: unknown) {
+    memoryError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    memoryBusy.value = false
+  }
 }
 
 function switchMode(next: DebugMode) {
@@ -302,6 +370,39 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
           <strong>{{ employeeName() }}</strong>
           <span class="emp-debug__badge">调试中</span>
         </div>
+        <button
+          type="button"
+          class="emp-debug__memory-toggle"
+          :aria-expanded="memoryPanelOpen"
+          @click="memoryPanelOpen = !memoryPanelOpen"
+        >
+          {{ memoryPanelOpen ? '收起记忆加载' : '记忆加载' }}
+        </button>
+      </div>
+      <div v-if="memoryPanelOpen" class="emp-debug__memory-panel">
+        <p class="emp-debug__memory-hint">
+          粘贴业务资料或上传文件，AI 会自动整理成基础记忆并开启，随后切回「试用员工」即可测试。
+        </p>
+        <textarea
+          v-model="memoryText"
+          class="emp-debug__input emp-debug__memory-text"
+          rows="4"
+          placeholder="把资料内容粘贴到这里，例如退换货规则、FAQ、话术…"
+          :disabled="memoryBusy"
+        />
+        <input type="file" multiple accept=".txt,.md,.doc,.docx,.pdf,.xls,.xlsx,.csv" @change="onMemoryFileChange" />
+        <div class="emp-debug__memory-actions">
+          <button
+            type="button"
+            class="btn btn-primary emp-debug__memory-import"
+            :disabled="memoryBusy || (!memoryText.trim() && !memoryFiles.length)"
+            @click="importMemories"
+          >
+            {{ memoryBusy ? '整理中…' : '导入并整理记忆' }}
+          </button>
+          <span v-if="memoryError" class="emp-debug__memory-error" role="alert">{{ memoryError }}</span>
+          <span v-if="memoryNotice" class="emp-debug__memory-notice">{{ memoryNotice }}</span>
+        </div>
       </div>
       <div class="emp-debug__modes" role="tablist" aria-label="调试模式">
         <button
@@ -480,6 +581,61 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
   border-radius: 999px;
   background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
   color: var(--wb-accent-primary, #6c63ff);
+}
+
+.emp-debug__memory-toggle {
+  margin-left: auto;
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  color: var(--wb-text-secondary, #4b5563);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.emp-debug__memory-toggle:hover {
+  border-color: var(--wb-accent-primary, #6c63ff);
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__memory-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--wb-surface-sunken, #f7f8fa);
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
+}
+
+.emp-debug__memory-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wb-text-muted, #6b7280);
+}
+
+.emp-debug__memory-text {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.emp-debug__memory-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.emp-debug__memory-error {
+  font-size: 12px;
+  color: var(--wb-status-danger, #dc2626);
+}
+
+.emp-debug__memory-notice {
+  font-size: 12px;
+  color: var(--wb-accent-primary, #4f46e5);
 }
 
 .emp-debug__modes {

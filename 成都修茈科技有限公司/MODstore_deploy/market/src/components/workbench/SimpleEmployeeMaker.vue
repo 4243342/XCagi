@@ -240,6 +240,7 @@
         class="simple-maker__review"
         :handoff-webhook="handoffWebhook"
         :memories="baseMemories"
+        @add-memories="onDebugAddMemories"
         @retry="retry"
         @cancel="cancelGeneration"
         @published="onPublished"
@@ -1094,6 +1095,13 @@ function removeDraft(id: string) {
 
 function removeBaseMemory(id: string) {
   baseMemories.value = baseMemories.value.filter((m) => m.id !== id)
+}
+
+function onDebugAddMemories(items: MemoryEntry[]) {
+  const existing = new Set(baseMemories.value.map((m) => `${m.title.trim()}::${m.content.trim()}`))
+  const fresh = items.filter((m) => !existing.has(`${m.title.trim()}::${m.content.trim()}`))
+  if (!fresh.length) return
+  baseMemories.value = [...baseMemories.value, ...fresh.map((m) => ({ ...m, enabled: true }))]
 }
 
 async function confirmMemories() {

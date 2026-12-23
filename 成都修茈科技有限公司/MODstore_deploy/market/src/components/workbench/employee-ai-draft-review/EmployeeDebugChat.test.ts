@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const llmResolveChatDefault = vi.fn()
 const llmChat = vi.fn()
+const knowledgeExtractText = vi.fn()
 
 vi.mock('../../../api', () => ({
   api: {
     llmResolveChatDefault: (...args: unknown[]) => llmResolveChatDefault(...args),
     llmChat: (...args: unknown[]) => llmChat(...args),
+    knowledgeExtractText: (...args: unknown[]) => knowledgeExtractText(...args),
   },
 }))
 
@@ -141,6 +143,31 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.text()).toContain('已补充退款转人工规则并限制回答长度')
     expect(wrapper.text()).toContain('已更新员工工作说明并保存草稿（v1.0.6）')
     expect(body.role_context).toContain('退款查询')
+  })
+
+  it('记忆加载自动整理成基础记忆并开启', async () => {
+    knowledgeExtractText.mockResolvedValue({ text: '超过 500 元退款必须转人工。' })
+    llmChat.mockResolvedValue({
+      content: JSON.stringify([
+        { title: '退款转人工', category: '规则', content: '超过 500 元退款必须转人工。' },
+      ]),
+    })
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    await wrapper.find('.emp-debug__memory-toggle').trigger('click')
+    await wrapper.find('.emp-debug__memory-text').setValue('退款规则：超过 500 元必须转人工')
+    await wrapper.find('.emp-debug__memory-import').trigger('click')
+    await flushPromises()
+
+    expect(llmChat).toHaveBeenCalled()
+    const emitted = wrapper.emitted('add-memories')?.[0]?.[0] as Array<Record<string, unknown>>
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0]).toMatchObject({
+      title: '退款转人工',
+      category: '规则',
+      content: '超过 500 元退款必须转人工。',
+      enabled: true,
+    })
+    expect(wrapper.text()).toContain('已自动整理并开启 1 条基础记忆')
   })
 
   it('返回草稿按钮触发 back 事件', async () => {

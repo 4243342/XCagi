@@ -13,6 +13,7 @@
       :save-manifest="saveManifest"
       @back="debugOpen = false"
       @update-system-prompt="onUpdateSystemPrompt"
+      @add-memories="onAddMemories"
     />
 
     <template v-else>
@@ -154,6 +155,7 @@ const emit = defineEmits<{
   (e: 'retry'): void
   (e: 'cancel'): void
   (e: 'published', modId: string): void
+  (e: 'add-memories', memories: Array<{ id: string; title: string; category: string; content: string; enabled: boolean }>): void
 }>()
 
 const wb = useWorkbenchStore()
@@ -225,6 +227,12 @@ async function enterDebug() {
 
 function onUpdateSystemPrompt(prompt: string) {
   draft.value.systemPrompt = prompt
+}
+
+function onAddMemories(
+  memories: Array<{ id: string; title: string; category: string; content: string; enabled: boolean }>,
+) {
+  emit('add-memories', memories)
 }
 </script>
 
