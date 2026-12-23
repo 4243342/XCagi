@@ -721,15 +721,23 @@ async function runOnboarding(employeeId: string) {
             }
           | undefined
         const failed = res?.failed || []
+        const writtenMemories = res?.written?.memories ?? (failed.length ? 0 : memories.length)
+        const writtenFiles = res?.written?.files ?? (failed.length ? 0 : memFiles.length)
         if (failed.length) {
+          const reason = String(failed.find((x) => x.error)?.error || '未知原因')
+          const names = failed
+            .map((x) => x.name || '条目')
+            .slice(0, 3)
+            .join('、')
+          const more = failed.length > 3 ? ` 等 ${failed.length} 项` : ''
           patchOnboardStep('knowledge', {
             status: res?.ok === false ? 'error' : 'done',
-            detail: `部分失败：${failed.map((x) => x.name || x.error || '条目').join('、')}`,
+            detail: `已写入 记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个；${failed.length} 项未写入（${names}${more}）：${reason}`,
           })
         } else {
           patchOnboardStep('knowledge', {
             status: res?.ok === false ? 'error' : 'done',
-            detail: `记忆 ${res?.written?.memories ?? memories.length} 条 · 资料 ${res?.written?.files ?? memFiles.length} 个`,
+            detail: `记忆 ${writtenMemories} 条 · 资料 ${writtenFiles} 个`,
           })
         }
       } catch (e: unknown) {

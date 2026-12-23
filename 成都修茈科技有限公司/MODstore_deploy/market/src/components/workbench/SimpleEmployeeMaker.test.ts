@@ -337,6 +337,40 @@ describe('SimpleEmployeeMaker', () => {
     expect(wrapper.find('.maker-onboard').text()).not.toContain('发布到商店目录')
   })
 
+  it('shows the failure reason when binding knowledge partially fails', async () => {
+    storeState.phase = 'done'
+    bindKnowledge.mockResolvedValueOnce({
+      ok: false,
+      written: { memories: 0, files: 0 },
+      failed: [
+        { name: '退款转人工', error: '知识库向量服务不可用：未配置可用 Embedding Key' },
+      ],
+    })
+    llmChat
+      .mockResolvedValueOnce({ content: '明白，退款场景需要转人工。' })
+      .mockResolvedValueOnce({
+        content: JSON.stringify([{ title: '退款转人工', category: '规则', content: '用户提出退款时必须转人工客服处理' }]),
+      })
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[1].trigger('click')
+    const sender = wrapper.find('textarea.xsender-stub')
+    await sender.setValue('退款必须转人工')
+    await sender.trigger('keydown.enter')
+    await flushPromises()
+    await wrapper.find('.memory-actions-row .btn-primary').trigger('click')
+    await flushPromises()
+    await wrapper.find('.memory-drafts .btn-primary').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+
+    const text = wrapper.find('.maker-onboard').text()
+    expect(text).toContain('1 项未写入（退款转人工）')
+    expect(text).toContain('知识库向量服务不可用：未配置可用 Embedding Key')
+    expect(wrapper.find('.maker-onboard__step--error').text()).toContain('写入基础记忆与知识库')
+  })
+
   it('shows skipped install when host is not configured', async () => {
     storeState.phase = 'done'
     syncTest.mockResolvedValueOnce({
