@@ -490,3 +490,49 @@ def test_normalize_fixed_tasks_keeps_valid_levels():
     raw = [{"level": "2", "tasks": [{"id": "a", "task_desc": "题2"}]}, {"level": 9, "tasks": []}]
     out = ec._normalize_fixed_tasks(raw)
     assert out == [{"level": 2, "tasks": [{"id": "a", "task_desc": "题2"}]}]
+
+
+@pytest.mark.asyncio
+async def test_sync_test_publishes_draft_before_running_bench(tmp_path, monkeypatch):
+    from modstore_server.workbench.schemas import EmployeeSyncTestRequest
+
+    lib = tmp_path / "library"
+    (lib / "emp-order").mkdir(parents=True)
+    (lib / "emp-order" / "manifest.json").write_text('{"id":"emp-order"}', encoding="utf-8")
+    order = []
+
+    class _CM:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, *a):
+            return False
+
+    ports = ec.EmployeeCommandPorts(
+        database=lambda: (lambda: _CM()),
+        library=lambda: lib,
+        materialize=lambda *_a, **_k: True,
+    )
+    monkeypatch.setattr(ec, "_load_registry_aligned_employee_manifest", lambda *_a: {"id": "emp-order", "name": "测试", "description": "描述"})
+    monkeypatch.setattr(ec, "_publish_pack", lambda *_a: order.append("publish") or {"pkg_id": "emp-order", "version": "1.0.1", "stored_filename": "a.xcemp"})
+
+    from modstore_server import employee_bench as eb
+    from modstore_server.services import llm as llm_services
+
+    monkeypatch.setattr(llm_services, "resolve_platform_bench_llm", lambda: ("litellm", "m"))
+
+    async def fake_gen(*_a, **_k):
+        return [{"level": 1, "tasks": [{"id": "1-1", "task_desc": "t"}]}]
+
+    async def fake_bench(*_a, **_k):
+        order.append("bench")
+        return {"passed": True, "overall_score": 80, "tasks_result": []}
+
+    monkeypatch.setattr(eb, "generate_bench_tasks", fake_gen)
+    monkeypatch.setattr(eb, "run_and_score_bench", fake_bench)
+    res = await ec.employee_sync_test(
+        EmployeeSyncTestRequest(employee_id="emp-order"),
+        SimpleNamespace(id=7, is_admin=False),
+        ports=ports,
+    )
+    assert res["ok"] is True and order == ["publish", "bench"]
