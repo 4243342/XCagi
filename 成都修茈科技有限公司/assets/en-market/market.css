@@ -2024,12 +2024,43 @@ section {
     gap: 10px;
   }
 
+  .en-nav {
+    top: 60px;
+    left: 10px;
+    right: 10px;
+  }
+
   .brand-sub {
     display: none;
   }
 
   .nav-actions .btn-small {
     display: none;
+  }
+
+  .market-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .toolbar-left {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+
+  .toolbar-right {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
+  .result-count {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .load-more-wrap .btn {
+    width: 100%;
+    min-width: 0;
   }
 
   .hero-copy h1 {

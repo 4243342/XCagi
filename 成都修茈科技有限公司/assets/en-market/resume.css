@@ -543,12 +543,37 @@ button {
 /* ---------- Responsive ---------- */
 @media (max-width: 820px) {
   .resume-toolbar {
-    padding: 10px 14px;
+    position: static;
+    padding: 10px 12px;
+    gap: 9px;
+  }
+
+  .resume-back {
+    font-size: 12px;
+  }
+
+  .resume-toolbar-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    width: 100%;
+  }
+
+  .resume-tool-btn {
+    min-height: 38px;
+    justify-content: center;
+    padding: 8px 9px;
+    font-size: 11px;
+    text-align: center;
+  }
+
+  .resume-tool-btn--primary {
+    grid-column: 1 / -1;
   }
 
   .resume-root {
-    width: calc(100% - 20px);
-    margin: 14px auto 34px;
+    width: calc(100% - 12px);
+    margin: 10px auto 28px;
   }
 
   .resume-paper {
@@ -558,9 +583,9 @@ button {
 
   .resume-side {
     display: grid;
-    grid-template-columns: 118px minmax(0, 1fr);
-    gap: 16px 18px;
-    padding: 22px 20px;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 14px 14px;
+    padding: 18px 16px 20px;
   }
 
   .resume-photo {
@@ -582,17 +607,69 @@ button {
     margin-bottom: 2px;
   }
 
+  .side-section {
+    min-width: 0;
+  }
+
+  .side-section h2 {
+    margin-bottom: 10px;
+    font-size: 13.5px;
+  }
+
+  .side-info {
+    gap: 6px;
+  }
+
+  .side-info div {
+    grid-template-columns: 58px minmax(0, 1fr);
+    gap: 6px;
+    padding-bottom: 5px;
+  }
+
+  .side-info dt {
+    font-size: 8.5px;
+    letter-spacing: 0.04em;
+  }
+
+  .side-info dd {
+    font-size: 10.5px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .side-profile-text {
+    font-size: 11.5px;
+    line-height: 1.7;
+  }
+
+  .side-profile-text--soft {
+    font-size: 10.5px;
+  }
+
   .side-contact {
     margin-top: 0;
   }
 
+  .side-contact a {
+    font-size: 11px;
+  }
+
   .resume-main {
-    padding: 24px 20px 28px;
+    padding: 20px 17px 24px;
+  }
+
+  .resume-head {
+    margin-bottom: 14px;
+  }
+
+  .resume-head h1 {
+    font-size: 26px;
+    line-height: 1.12;
   }
 
   .resume-name-row {
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
   }
 
   .resume-tag {
@@ -601,19 +678,69 @@ button {
 
   .resume-head-rule {
     width: 100%;
+    margin: 9px 0 2px;
+  }
+
+  .resume-objective,
+  .resume-original {
+    font-size: 11.5px;
+  }
+
+  .resume-section {
+    margin-top: 18px;
+  }
+
+  .resume-section-title {
+    gap: 7px;
+    margin-bottom: 9px;
+  }
+
+  .resume-section-title h2 {
+    font-size: 15px;
+  }
+
+  .resume-section-title svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .resume-section p {
+    font-size: 12px;
+    line-height: 1.65;
+  }
+
+  .resume-skill-list li,
+  .resume-bullets li {
+    font-size: 12px;
+    line-height: 1.55;
   }
 
   .resume-certs div {
-    grid-template-columns: 112px minmax(0, 1fr);
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 7px;
+  }
+
+  .resume-certs dt,
+  .resume-certs dd {
+    font-size: 11.5px;
   }
 
   .resume-meta-row {
-    grid-template-columns: 1fr;
-    gap: 2px;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+  }
+
+  .resume-meta-row span:nth-child(2) {
+    display: none;
   }
 
   .resume-meta-row span:last-child {
-    text-align: left;
+    text-align: right;
+  }
+
+  .resume-footnote {
+    margin-top: 18px;
+    font-size: 9px;
   }
 }
 
