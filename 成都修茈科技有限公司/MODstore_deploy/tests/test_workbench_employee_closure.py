@@ -370,3 +370,52 @@ def test_new_draft_employee_stays_unlisted_and_labeled_draft(isolated_db):
         assert row.is_public is False
         assert row.compliance_status == "draft"
         assert market_item_public(row) is False
+
+
+@pytest.mark.asyncio
+async def test_employee_push_host_saves_draft_and_pushes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from fastapi import HTTPException
+
+    from modstore_server.workbench.schemas import EmployeeSyncTestRequest
+
+    lib = tmp_path / "library"
+    pack = lib / "emp-push"
+    pack.mkdir(parents=True)
+    (pack / "manifest.json").write_text('{"id":"emp-push","version":"1.2.3"}', encoding="utf-8")
+    ports = ec.EmployeeCommandPorts(
+        database=lambda: None, library=lambda: lib, materialize=lambda *_a, **_k: True
+    )
+    monkeypatch.setattr(
+        ec,
+        "_load_registry_aligned_employee_manifest",
+        lambda *_a: {"id": "emp-push", "version": "1.2.3"},
+    )
+    monkeypatch.setattr(
+        ec,
+        "_publish_pack",
+        lambda *_a: {"pkg_id": "emp-push", "version": "1.2.3", "stored_filename": "p.xcemp"},
+    )
+
+    async def fake_install(base, pkg_id, version):
+        return {"ok": True, "base": base, "pkg_id": pkg_id, "version": version}
+
+    monkeypatch.setattr(ec, "_install_pack_to_host", fake_install)
+    res = await ec.employee_push_host(
+        EmployeeSyncTestRequest(employee_id="emp-push", fhd_base_url="http://host.local:1234"),
+        SimpleNamespace(id=7),
+        ports=ports,
+    )
+    assert res["ok"] is True and res["listed"] is False
+    assert res["host_install"]["ok"] is True and res["version"] == "1.2.3"
+
+    monkeypatch.delenv("FHD_BASE_URL", raising=False)
+    with _pytest.raises(HTTPException) as exc:
+        await ec.employee_push_host(
+            EmployeeSyncTestRequest(employee_id="emp-push"),
+            SimpleNamespace(id=7),
+            ports=ports,
+        )
+    assert exc.value.status_code == 400

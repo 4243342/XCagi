@@ -8,6 +8,8 @@ const extractText = vi.fn()
 const uploadDocument = vi.fn()
 const bindKnowledge = vi.fn()
 const syncTest = vi.fn()
+const pushHost = vi.fn()
+const exportZip = vi.fn()
 const resolveChatDefault = vi.fn()
 const llmChat = vi.fn()
 const draftHistory = vi.fn()
@@ -27,6 +29,8 @@ vi.mock('../../api', () => ({
     knowledgeUploadDocument: (...args: unknown[]) => uploadDocument(...args),
     employeeBindKnowledge: (...args: unknown[]) => bindKnowledge(...args),
     employeeSyncTest: (...args: unknown[]) => syncTest(...args),
+    employeePushHost: (...args: unknown[]) => pushHost(...args),
+    employeeExportZip: (...args: unknown[]) => exportZip(...args),
     employeeBenchReport: vi.fn().mockResolvedValue({ ok: true, bench: null }),
     employeeBenchOptimize: vi.fn().mockResolvedValue({
       ok: true,
@@ -466,5 +470,45 @@ describe('SimpleEmployeeMaker', () => {
     const text = wrapper.find('.maker-onboard').text()
     expect(text).toContain('未提供基础记忆或资料')
     expect(text).toContain('宿主安装待处理')
+  })
+
+  it('supports self-use host push and .xcemp export without market listing', async () => {
+    storeState.phase = 'done'
+    storeState.manifest = { id: 'emp-test', version: '1.1.1', name: '售后助手' }
+    pushHost.mockResolvedValueOnce({
+      ok: true,
+      pkg_id: 'emp-test',
+      version: '1.1.1',
+      host_install: { ok: true },
+    })
+    exportZip.mockResolvedValueOnce(new Blob(['xcemp']))
+    const createUrl = vi.fn(() => 'blob:test')
+    const revokeUrl = vi.fn()
+    Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: revokeUrl })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('.maker-tab')[3].trigger('click')
+    await wrapper.find('.maker-bench__host-input').setValue('http://192.168.1.5:8765')
+    await wrapper.find('.maker-bench__push').trigger('click')
+    await flushPromises()
+
+    expect(pushHost).toHaveBeenCalledWith('emp-test', 'http://192.168.1.5:8765')
+    expect(wrapper.find('.maker-bench__local').text()).toContain('已推送到本机宿主并激活')
+
+    await wrapper.find('.maker-bench__export').trigger('click')
+    await flushPromises()
+
+    expect(exportZip).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'emp-test' }),
+      'emp-test',
+      { standalone: false },
+    )
+    expect(wrapper.find('.maker-bench__local').text()).toContain('已下载')
+    clickSpy.mockRestore()
   })
 })

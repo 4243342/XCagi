@@ -467,8 +467,6 @@ async def employee_sync_test(
     3. 调用宿主 fhd-sandbox-runtime 的 /api/mod-store/install 安装此员工包
        → 员工出现在宿主「一键托管」面板、「员工工作流管理」页等位置
     """
-    import httpx
-
     from modstore_server.employee_bench import generate_bench_tasks, run_and_score_bench
 
     employee_id = (body.employee_id or "").strip()
@@ -520,50 +518,85 @@ async def employee_sync_test(
             per_dimension_ids=body.per_dimension_ids,
         )
     _save_bench_record(ports, employee_id, report)
-    if not report.get("passed"):
-        return {
-            "ok": False,
-            "stage": "bench_test",
-            "reason": f"基准测试未通过（得分 {report.get('overall_score', 0):.1f}，需 ≥ 60）",
-            "bench": report,
-        }
+    bench_passed = bool(report.get("passed"))
+    # 自用草稿不因基准分未达标而中断：始终保存为未上架草稿并继续尝试宿主安装
     saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
     pkg_id, version = saved["pkg_id"], saved["version"]
     fhd_base = _resolve_fhd_base_url(body.fhd_base_url)
-    fhd_result: Dict[str, Any] = {
-        "skipped": True,
-        "reason": "未提供 fhd_base_url 且未配置 FHD_BASE_URL",
-    }
-    if fhd_base:
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.post(
-                    f"{fhd_base}/api/mod-store/install",
-                    json={
-                        "pkg_id": pkg_id,
-                        "version": version,
-                        "activate": True,
-                    },
-                )
-            if r.status_code < 400:
-                fhd_result = {"ok": True, "status": r.status_code, "data": r.json()}
-            else:
-                fhd_result = {
-                    "ok": False,
-                    "status": r.status_code,
-                    "error": r.text[:400],
-                }
-        except RECOVERABLE_ERRORS as exc:
-            fhd_result = {"ok": False, "error": str(exc)[:400]}
+    fhd_result = await _install_pack_to_host(fhd_base, pkg_id, version)
+    score = float(report.get("overall_score") or 0)
+    warning = (
+        ""
+        if bench_passed
+        else f"基准测试未通过（得分 {score:.1f}，参考线 ≥ 60），已按自用草稿保存并继续推送宿主（未上架市场）"
+    )
     return {
         "ok": True,
         "stage": "synced",
         "pkg_id": pkg_id,
         "version": version,
+        "bench_passed": bench_passed,
+        "warning": warning,
         "bench": report,
         "catalog": {"ok": True, "stored_filename": saved.get("stored_filename") or ""},
         "fhd_install": fhd_result,
     }
+
+
+async def employee_push_host(
+    body: EmployeeSyncTestRequest,
+    user: User = Depends(_get_current_user),
+    *,
+    ports: EmployeeCommandPorts,
+):
+    """不上架、不跑基准：把当前员工保存为未上架草稿并推送到桌面宿主安装。"""
+    employee_id = (body.employee_id or "").strip()
+    if not employee_id:
+        raise HTTPException(400, "employee_id 不能为空")
+    ports.materialize(employee_id)
+    pack_dir = ports.library() / employee_id
+    mf_path = pack_dir / "manifest.json"
+    if not mf_path.is_file():
+        raise HTTPException(404, f"员工包不存在: {employee_id}")
+    try:
+        raw_mf = _load_registry_aligned_employee_manifest(pack_dir, employee_id)
+    except RECOVERABLE_ERRORS as exc:
+        raise HTTPException(500, f"manifest.json 读取失败: {exc}") from exc
+    saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
+    pkg_id, version = saved["pkg_id"], saved["version"]
+    fhd_base = _resolve_fhd_base_url(body.fhd_base_url)
+    if not fhd_base:
+        raise HTTPException(400, "请填写桌面宿主地址（如 http://电脑IP:端口），或在服务端配置 FHD_BASE_URL")
+    fhd_result = await _install_pack_to_host(fhd_base, pkg_id, version)
+    return {
+        "ok": True,
+        "pkg_id": pkg_id,
+        "version": version,
+        "listed": False,
+        "host_install": fhd_result,
+    }
+
+
+async def _install_pack_to_host(fhd_base: str, pkg_id: str, version: str) -> Dict[str, Any]:
+    import httpx
+
+    if not fhd_base:
+        return {"skipped": True, "reason": "未提供 fhd_base_url 且未配置 FHD_BASE_URL"}
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.post(
+                f"{fhd_base}/api/mod-store/install",
+                json={"pkg_id": pkg_id, "version": version, "activate": True},
+            )
+        if r.status_code < 400:
+            try:
+                data = r.json()
+            except ValueError:
+                data = r.text[:200]
+            return {"ok": True, "status": r.status_code, "data": data}
+        return {"ok": False, "status": r.status_code, "error": r.text[:400]}
+    except RECOVERABLE_ERRORS as exc:
+        return {"ok": False, "error": str(exc)[:400]}
 
 
 def _resolve_fhd_base_url(explicit: str | None) -> str:
