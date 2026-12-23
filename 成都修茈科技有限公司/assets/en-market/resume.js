@@ -100,6 +100,9 @@
               <div><dt>Version</dt><dd>v${esc(item.version || '—')}</dd></div>
               <div><dt>License</dt><dd>${esc(item.licenseLabel)} use</dd></div>
               <div><dt>Price</dt><dd>${esc(item.priceLabel)}</dd></div>
+              <div><dt>Purchase</dt><dd>Buyout license</dd></div>
+              <div><dt>Est. usage</dt><dd>≈ ${esc(item.estimate.tokensLabel)} tokens / month</dd></div>
+              <div><dt>Ref. cost</dt><dd>≈ ${esc(item.estimate.costUsdLabel)}/mo (${esc(item.estimate.costCnyLabel)}/mo)</dd></div>
               <div><dt>Industry</dt><dd>${esc(item.industryLabel)}</dd></div>
               ${created ? `<div><dt>Published</dt><dd>${esc(created)}</dd></div>` : ''}
             </dl>
@@ -113,7 +116,7 @@
 
           <section class="side-section side-contact">
             <h2>Hiring</h2>
-            <p>Request a pilot or ask about deployment for your team.</p>
+            <p>Ref. ≈ ${esc(item.estimate.tokensLabel)} tokens/mo · ≈ ${esc(item.estimate.costUsdLabel)}/mo compute. Buyout license — purchase once on the live listing.</p>
             <a href="${pilotMailto(item)}">${SUPPORT_EMAIL}</a>
             <a href="${listingUrl(item.id)}" target="_blank" rel="noopener">Open live listing →</a>
           </section>
@@ -150,6 +153,7 @@
             <ul class="resume-bullets">
               <li>Approved and publicly listed on the XCAGI marketplace as listing #${esc(item.id)}.</li>
               <li>Current version ${esc(item.version || '—')}; ${esc(item.licenseLabel)} license; listed at ${esc(item.priceLabel)}.</li>
+              <li>Estimated usage: ≈ ${esc(item.estimate.tokensLabel)} tokens/month (~${esc(item.estimate.docsPerDay)} documents + ${esc(item.estimate.chatsPerDay)} chat turns/day); reference compute ≈ ${esc(item.estimate.costUsdLabel)}/mo. Buyout license; the reference cost is not charged monthly.</li>
               <li>Installs: ${installs}; saves: ${saves}; reviews: ${reviewCount}${rating ? ` · rating ${rating.toFixed(1)} / 5` : ''}.</li>
               <li>Security tier: ${esc(security)}; compliance status: ${esc(compliance)}.</li>
             </ul>
@@ -164,11 +168,11 @@
               <div><dt>Listing status:</dt><dd>Approved listing</dd></div>
               <div><dt>Data source:</dt><dd>Live XCAGI public catalog API</dd></div>
             </dl>
-            <p class="resume-note">This resume is generated from the live public marketplace listing. No invented education, employment history or performance claims are added.</p>
+            <p class="resume-note">This resume is generated from the live public marketplace listing. No invented education, employment history or performance claims are added. Monthly token usage and reference compute cost are planning estimates, not the purchase price; listings are buyout licenses.</p>
           </section>
 
           <footer class="resume-footnote">
-            XCAGI AI employee marketplace · Live listing #${esc(item.id)} · Resume generated from the public catalog API. Pricing, license and installation details are confirmed on the live listing page.
+            XCAGI AI employee marketplace · Live listing #${esc(item.id)} · Resume generated from the public catalog API. Reference compute ≈ ${esc(item.estimate.costUsdLabel)}/mo (${esc(item.estimate.tokensLabel)} tokens/mo estimate); buyout license. Pricing, license and installation details are confirmed on the live listing page.
           </footer>
         </section>
       </article>`;

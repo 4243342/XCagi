@@ -757,6 +757,13 @@ section {
   background: var(--blue);
 }
 
+.estimate-note {
+  margin: -10px 0 20px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* ---------- Marketplace ---------- */
 .marketplace {
   padding: 54px 0 74px;
@@ -1173,6 +1180,30 @@ section {
   border-radius: 6px;
   background: var(--surface-soft);
   border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.emp-estimate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.emp-estimate strong {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.emp-estimate span {
   color: var(--muted);
   font-size: 10px;
   font-weight: 600;

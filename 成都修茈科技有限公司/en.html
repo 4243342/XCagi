@@ -16,7 +16,7 @@
   <meta property="og:title" content="XCAGI — Hire AI teammates, not another tool">
   <meta property="og:description" content="Search live AI employee listings from the XCAGI marketplace, inspect what each one does, and open the full listing to install.">
   <meta property="og:url" content="https://xiu-ci.com/en.html">
-  <link rel="stylesheet" href="assets/en-market/market.css?v=20261224-loading1">
+  <link rel="stylesheet" href="assets/en-market/market.css?v=20261224-token1">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -53,6 +53,14 @@
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "The marketplace catalog is still being localized. This page translates listing titles and summaries into English, while capability tags returned by the API may remain in the publisher's original language for now."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What does the monthly token estimate mean?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Each card shows an estimated monthly token usage and a reference compute cost for a typical workload. It is a planning reference, not the purchase price. AI employees are licensed as a buyout (one-time purchase), and the live listing shows the actual price."
         }
       }
     ]
@@ -157,6 +165,7 @@
           </div>
           <div class="catalog-note"><span class="dot"></span><span id="catalogNote">Loading live catalog…</span></div>
         </div>
+        <p class="estimate-note">* Monthly token usage and reference compute cost are planning estimates for a typical workload, not the purchase price. Listings are buyout licenses; the actual price is shown on the live listing.</p>
 
         <div class="market-layout">
           <aside class="filters" id="filters" aria-label="Marketplace filters">
@@ -347,8 +356,12 @@
             <p>The marketplace catalog is still being localized. This page translates listing titles and summaries into English, while capability tags returned by the API may remain in the publisher’s original language for now.</p>
           </details>
           <details>
+            <summary>What does the monthly token estimate mean?</summary>
+            <p>Each card shows an estimated monthly token usage and a reference compute cost for a typical workload (22 working days, documents plus chat turns, 20% overhead and blended DeepSeek list pricing). It helps you compare roles and budget compute; it is not the purchase price. AI employees are licensed as a buyout (one-time purchase), and the live listing shows the actual price.</p>
+          </details>
+          <details>
             <summary>How do deployment and billing work?</summary>
-            <p>Installation and checkout are handled in the XCAGI marketplace workspace; free listings show Free, and paid listings show their listed price. For team-wide deployment, we confirm the scope, support level and terms with you before any paid rollout begins.</p>
+            <p>Installation and checkout are handled in the XCAGI marketplace workspace; free listings show Free, and paid listings show their listed price. AI employees are buyout licenses, and the monthly token figure on this page is only a reference compute estimate. For team-wide deployment, we confirm the scope, support level and terms with you before any paid rollout begins.</p>
           </details>
           <details>
             <summary>Is the full product localized in English?</summary>
@@ -395,7 +408,7 @@
   </aside>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="assets/en-market/catalog-core.js?v=20261224-loading1" defer></script>
-  <script src="assets/en-market/market.js?v=20261224-loading1" defer></script>
+  <script src="assets/en-market/catalog-core.js?v=20261224-token1" defer></script>
+  <script src="assets/en-market/market.js?v=20261224-token1" defer></script>
 </body>
 </html>

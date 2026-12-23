@@ -37,6 +37,7 @@
   const CATEGORY_LABELS = core.CATEGORY_LABELS;
   const CATEGORY_ORDER = core.CATEGORY_ORDER;
   const LICENSE_LABELS = core.LICENSE_LABELS;
+  const USAGE_NOTE = core.USAGE_NOTE;
   const normalizeItem = core.normalizeItem;
 
   function fetchJson(url, timeoutMs) {
@@ -300,7 +301,11 @@
           <span class="tag">v${esc(item.version)}</span>
           <span class="tag">${esc(item.licenseLabel)}</span>
         </div>
-        <div class="guardrail">${icon('shield', 13)}<span>${esc(item.industryLabel)} · ${esc(item.priceLabel)} · Live listing #${esc(item.id)}</span></div>
+        <div class="emp-estimate">
+          <strong>≈ ${esc(item.estimate.tokensLabel)} tokens / month</strong>
+          <span>Ref. ${esc(item.estimate.costUsdLabel)}/mo* · Buyout license</span>
+        </div>
+        <div class="guardrail">${icon('shield', 13)}<span>${esc(item.industryLabel)} · Listing: ${esc(item.priceLabel)} · Live listing #${esc(item.id)}</span></div>
         <div class="emp-footer">
           <a class="btn btn-primary" href="en-resume.html?id=${encodeURIComponent(item.id)}" data-action="resume">View resume</a>
           <a class="btn btn-secondary" href="${listingUrl(item)}" target="_blank" rel="noopener" data-action="open">Open listing ${icon('external', 11)}</a>
@@ -410,7 +415,7 @@
           <strong title="${esc(item.title)}">${esc(item.title)}</strong>
           <small>${esc(item.categoryLabel)} · v${esc(item.version)}</small>
         </div>
-        <span class="board-state">${esc(item.priceLabel)}</span>
+        <span class="board-state" title="Reference monthly compute estimate, not the purchase price">Ref. ${esc(item.estimate.costUsdLabel)}/mo</span>
       </div>`).join('');
 
     const floatAvatar = el('floatAvatar');
@@ -419,7 +424,7 @@
     const featured = picks[0];
     if (floatAvatar) floatAvatar.src = featured.avatar;
     if (floatTitle) floatTitle.textContent = featured.title;
-    if (floatMeta) floatMeta.textContent = `${featured.categoryLabel} · v${featured.version} · ${featured.priceLabel}`;
+    if (floatMeta) floatMeta.textContent = `${featured.categoryLabel} · v${featured.version} · Ref. ${featured.estimate.costUsdLabel}/mo`;
 
     const statListings = el('statListings');
     const statCategories = el('statCategories');
@@ -511,6 +516,16 @@
       ? `<div><dt>Rating</dt><dd>${rating ? `${rating.toFixed(1)} / 5` : 'Not rated'} · ${reviewCount} review${reviewCount === 1 ? '' : 's'}</dd></div>`
       : '';
     return `
+      <section class="drawer-section">
+        <h3>Estimated monthly usage</h3>
+        <dl class="access-list">
+          <div><dt>Typical workload</dt><dd>≈ ${esc(item.estimate.docsPerDay)} documents + ${esc(item.estimate.chatsPerDay)} chat turns / day</dd></div>
+          <div><dt>Tokens / month</dt><dd>≈ ${esc(item.estimate.tokensLabel)} (${esc(item.estimate.inputTokensLabel)} in + ${esc(item.estimate.outputTokensLabel)} out)</dd></div>
+          <div><dt>Reference cost</dt><dd>≈ ${esc(item.estimate.costUsdLabel)}/mo (≈ ${esc(item.estimate.costCnyLabel)}/mo)</dd></div>
+          <div><dt>Purchase model</dt><dd>Buyout license — one-time purchase; reference cost is not charged monthly</dd></div>
+        </dl>
+        <p class="drawer-note">${esc(USAGE_NOTE)}</p>
+      </section>
       <section class="drawer-section">
         <h3>Included capabilities</h3>
         ${capabilities.length

@@ -202,6 +202,68 @@
     return `assets/en-market/avatars/avatar-${String(number).padStart(3, '0')}.jpg`;
   }
 
+  const WORKLOAD_PROFILES = {
+    documents: { docs: 50, chats: 10 },
+    support: { docs: 12, chats: 45 },
+    knowledge: { docs: 15, chats: 50 },
+    customer: { docs: 15, chats: 40 },
+    office: { docs: 40, chats: 20 },
+    it: { docs: 20, chats: 30 },
+    finance: { docs: 30, chats: 20 },
+    supply: { docs: 25, chats: 18 },
+    quality: { docs: 28, chats: 15 },
+    manufacturing: { docs: 22, chats: 18 }
+  };
+
+  /* Planning assumptions for the reference monthly token estimate. */
+  const USAGE_ASSUMPTIONS = {
+    workdaysPerMonth: 22,
+    overheadFactor: 1.2,
+    docInputTokens: 18000,
+    docOutputTokens: 3000,
+    chatInputTokens: 5000,
+    chatOutputTokens: 500,
+    blendedInputCnyPerM: 1.9,
+    blendedOutputCnyPerM: 6.2,
+    usdToCny: 7.2
+  };
+
+  const USAGE_NOTE = 'Reference estimate only: assumes 22 working days/month, 18k input + 3k output tokens per document, 5k input + 0.5k output tokens per chat turn, 20% retry/memory overhead, and 70/30 deepseek-chat/deepseek-reasoner routing at list prices. It is not the purchase price; listings are buyout licenses and the live listing sets the actual price.';
+
+  function workloadProfileFor(pkgId) {
+    if (/^(ppt|excel|csv|pdf|word)-/.test(pkgId)) return WORKLOAD_PROFILES.documents;
+    if (pkgId === 'ecommerce-after-sales-agent') return WORKLOAD_PROFILES.support;
+    if (pkgId === 'enterprise-knowledge-qa') return WORKLOAD_PROFILES.knowledge;
+    return WORKLOAD_PROFILES[categoryFor(pkgId)] || WORKLOAD_PROFILES.manufacturing;
+  }
+
+  function millionLabel(tokens) {
+    return `${(tokens / 1e6).toFixed(1)}M`;
+  }
+
+  function estimateUsage(pkgId) {
+    const profile = workloadProfileFor(pkgId);
+    const a = USAGE_ASSUMPTIONS;
+    const days = a.workdaysPerMonth * a.overheadFactor;
+    const monthlyInput = (profile.docs * a.docInputTokens + profile.chats * a.chatInputTokens) * days;
+    const monthlyOutput = (profile.docs * a.docOutputTokens + profile.chats * a.chatOutputTokens) * days;
+    const monthlyTokens = monthlyInput + monthlyOutput;
+    const costCny = (monthlyInput / 1e6) * a.blendedInputCnyPerM + (monthlyOutput / 1e6) * a.blendedOutputCnyPerM;
+    const costUsd = costCny / a.usdToCny;
+    return {
+      docsPerDay: profile.docs,
+      chatsPerDay: profile.chats,
+      tokensPerMonth: Math.round(monthlyTokens),
+      tokensLabel: millionLabel(monthlyTokens),
+      inputTokensLabel: millionLabel(monthlyInput),
+      outputTokensLabel: millionLabel(monthlyOutput),
+      costUsd: Math.round(costUsd * 10) / 10,
+      costUsdLabel: `$${costUsd.toFixed(1)}`,
+      costCny: Math.round(costCny * 10) / 10,
+      costCnyLabel: `¥${costCny.toFixed(1)}`
+    };
+  }
+
   function normalizeItem(raw) {
     const pkgId = String(raw.pkg_id || raw.pkgId || '');
     const id = String(raw.id != null ? raw.id : pkgId);
@@ -227,7 +289,8 @@
       industryLabel: industry.label,
       licenseKey,
       licenseLabel: LICENSE_LABELS[licenseKey],
-      approved: raw.compliance_status ? raw.compliance_status === 'approved' : true
+      approved: raw.compliance_status ? raw.compliance_status === 'approved' : true,
+      estimate: estimateUsage(pkgId)
     };
   }
 
@@ -236,11 +299,13 @@
     CATEGORY_LABELS,
     CATEGORY_ORDER,
     LICENSE_LABELS,
+    USAGE_NOTE,
     englishTitle,
     categoryFor,
     industryFor,
     hashString,
     avatarFor,
+    estimateUsage,
     normalizeItem
   };
 })();
