@@ -1999,6 +1999,16 @@ async function confirmMemories() {
 
 .maker-bench__report {
   margin-top: 0.65rem;
+  padding: 16px;
+  border-radius: 12px;
+  background: #15171c;
+  color: #e8eaed;
+  --wb-text: #e8eaed;
+  --wb-panel-bg: #15171c;
+}
+
+.maker-bench__report :deep(.wb-six-dim-panel) {
+  color: #e8eaed;
 }
 
 .maker-bench__running {
