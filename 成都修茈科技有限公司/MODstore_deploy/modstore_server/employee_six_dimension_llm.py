@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from modstore_server.employee_six_dimension import (
-    DIMENSION_LABELS_ZH,
     SIX_DIMENSION_KEYS,
     build_six_dimension_report_from_llm_dimensions,
 )
+from modstore_server.employee_six_dimension_report import DIMENSION_LABELS_ZH
 from modstore_server.operational_errors import BOUNDARY_ERRORS
 
 logger = logging.getLogger(__name__)

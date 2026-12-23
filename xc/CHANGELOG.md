@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复基准测试六维 LLM 评分因 `DIMENSION_LABELS_ZH` 从错误模块导入而失败（改为从 `employee_six_dimension_report` 导入）。
 - 修复「写入基础记忆与知识库」在未配置 Embedding 时整体失败：基础记忆持久化到 manifest `employee_config_v2.memory.base_memories` 并在员工对话时注入系统提示词；向量索引失败仅作为 warning 展示，不再算写入失败。
 - 市场端宿主侧栏不再显示直播和考勤模块入口，仅保留 AI 市场、AI 员工制作、模块制作三个模块。
 - 修复高级编辑器微调打开后加载失败/空白：草稿 manifest 同时写入 localStorage 作为新标签页兜底，WorkbenchShell 读取后缓存本次草稿 prefill，避免重复 loadTarget 时丢失草稿转去请求未保存员工包。
