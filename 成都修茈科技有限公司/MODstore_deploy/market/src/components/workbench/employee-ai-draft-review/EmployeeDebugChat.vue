@@ -73,10 +73,36 @@ const memoryFiles = ref<File[]>([])
 const memoryBusy = ref(false)
 const memoryError = ref('')
 const memoryNotice = ref('')
+const memoryFileInput = ref<HTMLInputElement | null>(null)
+const memoryDragOver = ref(false)
 
-function onMemoryFileChange(e: Event) {
+const MEMORY_ACCEPT = '.txt,.md,.markdown,.doc,.docx,.pdf,.xls,.xlsx,.csv'
+
+function addMemoryFiles(list: File[]) {
+  const existing = new Set(memoryFiles.value.map((f) => `${f.name}:${f.size}`))
+  const fresh = list.filter((f) => !existing.has(`${f.name}:${f.size}`))
+  if (fresh.length) memoryFiles.value = [...memoryFiles.value, ...fresh]
+}
+
+function onMemoryFilePick(e: Event) {
   const input = e.target as HTMLInputElement
-  memoryFiles.value = input.files ? Array.from(input.files) : []
+  addMemoryFiles(input.files ? Array.from(input.files) : [])
+  input.value = ''
+}
+
+function onMemoryFileDrop(e: DragEvent) {
+  memoryDragOver.value = false
+  addMemoryFiles(e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [])
+}
+
+function removeMemoryFile(index: number) {
+  memoryFiles.value = memoryFiles.value.filter((_, i) => i !== index)
+}
+
+function formatFileSize(size: number): string {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
 async function importMemories() {
@@ -390,7 +416,55 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
           placeholder="把资料内容粘贴到这里，例如退换货规则、FAQ、话术…"
           :disabled="memoryBusy"
         />
-        <input type="file" multiple accept=".txt,.md,.doc,.docx,.pdf,.xls,.xlsx,.csv" @change="onMemoryFileChange" />
+        <div
+          class="emp-debug__upload"
+          :class="{ 'emp-debug__upload--over': memoryDragOver, 'emp-debug__upload--busy': memoryBusy }"
+          role="button"
+          tabindex="0"
+          aria-label="选择或拖拽文件上传"
+          @click="!memoryBusy && memoryFileInput?.click()"
+          @keydown.enter.prevent="!memoryBusy && memoryFileInput?.click()"
+          @keydown.space.prevent="!memoryBusy && memoryFileInput?.click()"
+          @dragover.prevent="memoryDragOver = true"
+          @dragleave.prevent="memoryDragOver = false"
+          @drop.prevent="onMemoryFileDrop"
+        >
+          <input
+            ref="memoryFileInput"
+            class="emp-debug__upload-input"
+            type="file"
+            multiple
+            :accept="MEMORY_ACCEPT"
+            @change="onMemoryFilePick"
+          />
+          <span class="emp-debug__upload-icon" aria-hidden="true">⬆</span>
+          <span class="emp-debug__upload-title">
+            {{
+              memoryDragOver
+                ? '松开即可添加文件'
+                : memoryBusy
+                  ? '正在整理资料…'
+                  : '点击选择文件，或把资料拖拽到这里'
+            }}
+          </span>
+          <span class="emp-debug__upload-sub">支持 txt / md / docx / pdf / xlsx / csv，可多选</span>
+        </div>
+        <ul v-if="memoryFiles.length" class="emp-debug__file-list">
+          <li v-for="(file, idx) in memoryFiles" :key="`${file.name}-${idx}`" class="emp-debug__file">
+            <span class="emp-debug__file-icon" aria-hidden="true">📄</span>
+            <span class="emp-debug__file-name" :title="file.name">{{ file.name }}</span>
+            <span class="emp-debug__file-size">{{ formatFileSize(file.size) }}</span>
+            <button
+              type="button"
+              class="emp-debug__file-remove"
+              :aria-label="`移除 ${file.name}`"
+              :disabled="memoryBusy"
+              @click.stop="removeMemoryFile(idx)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
         <div class="emp-debug__memory-actions">
           <button
             type="button"
@@ -619,6 +693,124 @@ defineExpose({ mode, input, messages, sending, send, switchMode })
 .emp-debug__memory-text {
   width: 100%;
   box-sizing: border-box;
+}
+
+.emp-debug__upload {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px 12px;
+  border: 1.5px dashed var(--wb-border-default, rgba(0, 0, 0, 0.18));
+  border-radius: 10px;
+  background: var(--wb-surface-elevated, #ffffff);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+  text-align: center;
+}
+
+.emp-debug__upload:hover,
+.emp-debug__upload:focus-visible {
+  border-color: var(--wb-accent-primary, #6c63ff);
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.06));
+  outline: none;
+}
+
+.emp-debug__upload--over {
+  border-color: var(--wb-accent-primary, #6c63ff);
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
+  transform: scale(1.01);
+}
+
+.emp-debug__upload--busy {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.emp-debug__upload-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.emp-debug__upload-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
+  color: var(--wb-accent-primary, #4f46e5);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.emp-debug__upload-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__upload-sub {
+  font-size: 11px;
+  color: var(--wb-text-muted, #6b7280);
+}
+
+.emp-debug__file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.emp-debug__file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--wb-surface-elevated, #ffffff);
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
+  font-size: 12px;
+}
+
+.emp-debug__file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__file-size {
+  flex: 0 0 auto;
+  color: var(--wb-text-muted, #6b7280);
+  font-size: 11px;
+}
+
+.emp-debug__file-remove {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--wb-text-secondary, #4b5563);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.emp-debug__file-remove:hover {
+  background: var(--wb-status-danger, #dc2626);
+  color: #ffffff;
 }
 
 .emp-debug__memory-actions {

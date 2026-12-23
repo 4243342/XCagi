@@ -170,6 +170,19 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.text()).toContain('已自动整理并开启 1 条基础记忆')
   })
 
+  it('记忆加载文件上传渲染文件列表并支持移除', async () => {
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    await wrapper.find('.emp-debug__memory-toggle').trigger('click')
+    const inputEl = wrapper.find('.emp-debug__upload-input').element as HTMLInputElement
+    const file = new File(['超过 500 元退款必须转人工'], 'faq.txt', { type: 'text/plain' })
+    Object.defineProperty(inputEl, 'files', { value: [file], configurable: true })
+    await wrapper.find('.emp-debug__upload-input').trigger('change')
+
+    expect(wrapper.find('.emp-debug__file-name').text()).toBe('faq.txt')
+    await wrapper.find('.emp-debug__file-remove').trigger('click')
+    expect(wrapper.findAll('.emp-debug__file')).toHaveLength(0)
+  })
+
   it('返回草稿按钮触发 back 事件', async () => {
     const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
     await wrapper.find('.emp-debug__back').trigger('click')
