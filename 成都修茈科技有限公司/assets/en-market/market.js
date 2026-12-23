@@ -2,11 +2,60 @@
 (function () {
   'use strict';
 
-  const core = window.XCAGICatalog;
+  const CORE_SRC = 'assets/en-market/catalog-core.js?v=20261224-loading1';
+  const REQUEST_TIMEOUT_MS = 15000;
+
+  function showBootError(message) {
+    const loading = document.getElementById('loadingState');
+    const error = document.getElementById('errorState');
+    const grid = document.getElementById('employeeGrid');
+    const count = document.getElementById('resultCount');
+    if (loading) loading.hidden = true;
+    if (grid) grid.hidden = true;
+    if (error) error.hidden = false;
+    const msg = document.getElementById('errorMessage');
+    if (msg) msg.textContent = message;
+    if (count) count.textContent = 'Live catalog unavailable';
+    const retry = document.getElementById('retryCatalog');
+    if (retry) retry.onclick = function () { window.location.reload(); };
+  }
+
+  function boot() {
+    const core = window.XCAGICatalog;
+    if (!core) {
+      showBootError('The marketplace module could not be loaded. Please reload the page.');
+      return;
+    }
+    try {
+      startMarket(core);
+    } catch (error) {
+      showBootError('The live catalog could not be started. Please reload the page or contact our team.');
+    }
+  }
+
+  function startMarket(core) {
   const CATEGORY_LABELS = core.CATEGORY_LABELS;
   const CATEGORY_ORDER = core.CATEGORY_ORDER;
   const LICENSE_LABELS = core.LICENSE_LABELS;
   const normalizeItem = core.normalizeItem;
+
+  function fetchJson(url, timeoutMs) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(function () { controller.abort(); }, timeoutMs || REQUEST_TIMEOUT_MS) : null;
+    const options = { headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options)
+      .then(function (response) {
+        if (timer) window.clearTimeout(timer);
+        if (!response.ok) throw new Error('Catalog request failed (' + response.status + ')');
+        return response.json();
+      })
+      .catch(function (error) {
+        if (timer) window.clearTimeout(timer);
+        if (error && error.name === 'AbortError') throw new Error('The marketplace catalog request timed out.');
+        throw error;
+      });
+  }
 
   const SUPPORT_EMAIL = 'support@xiu-ci.com';
   const SHORTLIST_KEY = 'xcagi-en-shortlist-v2';
@@ -91,18 +140,15 @@
     return mailto(subject, body);
   }
 
-  function loadCatalog() {
+  function loadCatalog(attempt) {
+    const tryNumber = attempt || 0;
     state.loading = true;
     state.error = null;
     renderState();
     const url = `${API_BASE}/api/market/catalog?limit=${MAX_LIMIT}&offset=0&artifact=employee_pack`;
-    fetch(url, { headers: { Accept: 'application/json' } })
-      .then((response) => {
-        if (!response.ok) throw new Error(`Catalog request failed (${response.status})`);
-        return response.json();
-      })
+    fetchJson(url, REQUEST_TIMEOUT_MS)
       .then((payload) => {
-        const rawItems = Array.isArray(payload.items) ? payload.items : [];
+        const rawItems = payload && Array.isArray(payload.items) ? payload.items : [];
         state.items = rawItems
           .filter((raw) => !EXCLUDED_PKG_IDS.has(String(raw.pkg_id || '')))
           .map(normalizeItem);
@@ -112,6 +158,12 @@
         renderHero();
       })
       .catch((error) => {
+        if (tryNumber < 1) {
+          const count = el('resultCount');
+          if (count) count.textContent = 'Retrying live catalog…';
+          window.setTimeout(() => loadCatalog(tryNumber + 1), 600);
+          return;
+        }
         state.loading = false;
         state.error = error && error.message ? error.message : 'Unable to reach the marketplace catalog.';
         state.items = [];
@@ -487,11 +539,7 @@
       if (node) node.innerHTML = detailExtrasTemplate(item, state.detailCache[item.id]);
       return;
     }
-    fetch(`${API_BASE}/api/market/catalog/${encodeURIComponent(item.id)}`, { headers: { Accept: 'application/json' } })
-      .then((response) => {
-        if (!response.ok) throw new Error(`Detail request failed (${response.status})`);
-        return response.json();
-      })
+    fetchJson(`${API_BASE}/api/market/catalog/${encodeURIComponent(item.id)}`, REQUEST_TIMEOUT_MS)
       .then((detail) => {
         state.detailCache[item.id] = detail;
         if (state.activeProfile && state.activeProfile.id === item.id) {
@@ -655,7 +703,7 @@
     const emptyClear = el('emptyClear');
     if (emptyClear) emptyClear.addEventListener('click', clearAllFilters);
     const retryCatalog = el('retryCatalog');
-    if (retryCatalog) retryCatalog.addEventListener('click', loadCatalog);
+    if (retryCatalog) retryCatalog.addEventListener('click', () => loadCatalog(0));
 
     el('sortSelect').addEventListener('change', (event) => {
       state.sort = event.target.value;
@@ -771,5 +819,18 @@
   renderHero();
   renderAll();
   bindEvents();
-  loadCatalog();
+  loadCatalog(0);
+  }
+
+  if (window.XCAGICatalog) {
+    boot();
+  } else {
+    const script = document.createElement('script');
+    script.src = CORE_SRC;
+    script.onload = boot;
+    script.onerror = function () {
+      showBootError('The marketplace module could not be loaded. Please check your connection and reload the page.');
+    };
+    document.head.appendChild(script);
+  }
 })();

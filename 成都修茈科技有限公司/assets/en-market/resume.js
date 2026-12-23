@@ -221,23 +221,35 @@
 
   function init() {
     bindActions();
+    if (!core) {
+      root.innerHTML = errorTemplate('The resume module could not be loaded. Please reload the page.');
+      return;
+    }
     if (!listingId) {
       root.innerHTML = errorTemplate('No listing ID was provided. Choose an AI employee from the marketplace to open its resume.');
       return;
     }
     if (marketLink) marketLink.href = listingUrl(listingId);
-    fetch(`/api/market/catalog/${encodeURIComponent(listingId)}`, { headers: { Accept: 'application/json' } })
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 15000) : null;
+    const options = { headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    fetch(`/api/market/catalog/${encodeURIComponent(listingId)}`, options)
       .then((response) => {
+        if (timer) window.clearTimeout(timer);
         if (!response.ok) throw new Error(`Listing request failed (${response.status})`);
         return response.json();
       })
       .then((detail) => {
         if (!detail || (!detail.id && !detail.pkg_id)) throw new Error('Listing data was incomplete.');
         renderResume(detail);
-        document.title = `${core.normalizeItem(detail).title} — AI Employee Resume | XCAGI`;
       })
-      .catch(() => {
-        root.innerHTML = errorTemplate('We could not load this live listing right now. It may be unavailable, or the marketplace catalog could not be reached.');
+      .catch((error) => {
+        if (timer) window.clearTimeout(timer);
+        const message = error && error.name === 'AbortError'
+          ? 'The listing request timed out. Please check your connection and try again.'
+          : 'We could not load this live listing right now. It may be unavailable, or the marketplace catalog could not be reached.';
+        root.innerHTML = errorTemplate(message);
       });
   }
 
