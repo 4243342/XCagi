@@ -37,7 +37,7 @@
     "@types/node": "26.6.7",
     "@vitest/coverage-v8": "^5.1.1",
     "electron": "45.5.0",
-    "electron-builder": "26.18.0",
+    "electron-builder": "26.18.1",
     "fft.js": "4.0.4",
     "pitchy": "4.1.0",
     "rolldown": "1.2.19",
@@ -53,13 +53,14 @@
     "form-data": "4.0.6",
     "js-yaml": "4.3.2",
     "nanoid": "3.3.18",
-    "tar": "7.5.21",
+    "tar": "8.2.0",
     "postcss": "8.5.25",
     "tmp": "0.2.7",
     "undici": "6.29.1",
     "@xmldom/xmldom": "0.8.15",
     "source-map-js": "1.2.2",
     "@noble/hashes@<2": "1.8.0",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.9"
+    "minimatch@>=7.0.0 <11.0.22": "11.0.22",
+    "semver@^7.0.0": "7.8.6"
   }
 }

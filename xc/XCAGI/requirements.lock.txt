@@ -154,7 +154,7 @@ faster-whisper==1.2.1
     # via
     #   -r ../requirements-ml.txt
     #   -r ../requirements.txt
-filelock==4.2.4
+filelock==4.7.0
     # via
     #   cachecontrol
     #   huggingface-hub
@@ -486,7 +486,7 @@ pyparsing==3.3.2
     # via
     #   matplotlib
     #   pip-requirements-parser
-pypdf==6.21.4
+pypdf==7.4.2
     # via -r ../requirements.txt
 pypdfium2==5.13.0
     # via pdfplumber
@@ -638,7 +638,7 @@ tqdm==4.70.0
     #   openai
     #   prophet
     #   transformers
-transformers==5.16.1
+transformers==5.27.1
     # via -r ../requirements-ml.txt
 truststore==0.10.5
     # via
