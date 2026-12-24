@@ -35,7 +35,6 @@ from app.fastapi_routes.service_bridge import (
     ServiceRequestRespond,
 )
 from app.infrastructure.payment import order_store
-from app.infrastructure.skills.template_manager import template_manager as tm
 from app.services import distilled_intent_service as dis_svc
 from tests.test_phase6_p21_backend import (
     _mock_db_ctx,

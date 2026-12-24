@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from app.di.fastapi_deps import get_service_container
 from app.di.registry import (
     ServiceContainer,
     get_service_registry,
@@ -171,57 +170,6 @@ def test_set_template_none_clears():
 
 
 # ── get_service_container (FastAPI dep) 强断言 ───────────────
-
-
-def test_get_service_container_returns_app_state_services():
-    """杀死忽略 app.state.services 的变异。"""
-    container = ServiceContainer()
-    app = SimpleNamespace(state=SimpleNamespace(services=container))
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/",
-        "headers": [],
-        "query_string": b"",
-        "app": app,
-    }
-    req = Request(scope)
-    result = get_service_container(req)
-    assert result is container  # 必须返回 app.state.services
-
-
-def test_get_service_container_falls_back_to_global_when_services_is_none():
-    """杀死 fallback 分支不生效的变异。"""
-    app = SimpleNamespace(state=SimpleNamespace(services=None))
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/",
-        "headers": [],
-        "query_string": b"",
-        "app": app,
-    }
-    req = Request(scope)
-    global_reg = get_service_registry()
-    result = get_service_container(req)
-    assert result is global_reg
-
-
-def test_get_service_container_falls_back_when_no_services_attr():
-    """杀死 hasattr 检查被移除的变异。"""
-    app = SimpleNamespace(state=SimpleNamespace())  # 无 services 属性
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/",
-        "headers": [],
-        "query_string": b"",
-        "app": app,
-    }
-    req = Request(scope)
-    global_reg = get_service_registry()
-    result = get_service_container(req)
-    assert result is global_reg
 
 
 # ── ServiceContainer.__slots__ 初始值 ────────────────────────

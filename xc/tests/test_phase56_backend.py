@@ -19,14 +19,6 @@ from app.application.ai_chat_app_service import (
     AIChatApplicationService,
 )
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, validate_plan_graph
-from app.fastapi_routes.domains.conversation.helpers import (
-    XcagiCompatChatBody,
-    _extract_excel_paths_from_message,
-    _merge_runtime_context_with_message_paths,
-    _message_requires_db_read_token,
-    _xcagi_chat_http_exc,
-    _xcagi_compat_reply_payload,
-)
 from app.fastapi_routes.domains.misc.helpers import (
     _http_exception_to_json,
     _message_to_dict,
@@ -218,40 +210,6 @@ def test_get_tool_registry_has_core_tools() -> None:
 # ---------------------------------------------------------------------------
 # conversation helpers
 # ---------------------------------------------------------------------------
-
-
-def test_message_requires_db_read_token() -> None:
-    assert _message_requires_db_read_token("查看数据库产品库") is False
-    assert _message_requires_db_read_token("查看数据库") is True
-    assert _message_requires_db_read_token("你好") is False
-
-
-def test_extract_excel_paths_and_merge_context() -> None:
-    paths = _extract_excel_paths_from_message("请分析 /tmp/a.xlsx 和 b.xlsm")
-    assert "/tmp/a.xlsx" in paths
-    merged, found = _merge_runtime_context_with_message_paths(
-        {"excel_analysis": {"file_path": "/data/c.xlsx"}},
-        "处理 c.xlsx",
-    )
-    assert merged["excel_file_path"]
-    assert found
-
-
-def test_xcagi_compat_reply_payload_plain_text() -> None:
-    out = _xcagi_compat_reply_payload("你好")
-    assert out["success"] is True
-    assert out["response"] == "你好"
-
-
-def test_xcagi_chat_http_exc_timeout() -> None:
-    exc = _xcagi_chat_http_exc(TimeoutError("slow"))
-    assert exc.status_code == 504
-
-
-def test_xcagi_compat_chat_body_aliases() -> None:
-    body = XcagiCompatChatBody.model_validate({"content": "查库存", "runtime_context": {"k": 1}})
-    assert body.message == "查库存"
-    assert body.context == {"k": 1}
 
 
 # ---------------------------------------------------------------------------

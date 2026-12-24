@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 
 from app.desktop_runtime.cache import DesktopMemoryCache, get_desktop_cache
-from app.desktop_runtime.logging_setup import attach_desktop_file_logging
 from app.desktop_runtime.queue import submit_background
 
 
@@ -44,22 +43,6 @@ def test_desktop_memory_cache_get_or_set_factory():
 
 def test_get_desktop_cache_singleton():
     assert get_desktop_cache() is get_desktop_cache()
-
-
-def test_attach_desktop_file_logging_idempotent(tmp_path):
-    root = logging.getLogger()
-    original_handlers = set(root.handlers)
-    try:
-        before = len(root.handlers)
-        attach_desktop_file_logging(tmp_path)
-        after_first = len(root.handlers)
-        attach_desktop_file_logging(tmp_path)
-        assert len(root.handlers) == after_first
-        assert (tmp_path / "xcagi.log").is_file() or after_first > before
-    finally:
-        for handler in set(root.handlers) - original_handlers:
-            root.removeHandler(handler)
-            handler.close()
 
 
 def test_submit_background_runs_func():

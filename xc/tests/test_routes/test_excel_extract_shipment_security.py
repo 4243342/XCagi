@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.fastapi_routes import excel_extract as _excel_extract
 from app.fastapi_routes.domains.excel.excel_extract_shipment import (
     _safe_failed_elt_result,
     _temporary_upload_path,
