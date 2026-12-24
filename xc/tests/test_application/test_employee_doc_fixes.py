@@ -404,7 +404,7 @@ def test_manifest_versions_and_handle_agent_kwargs(monkeypatch):
     assert (
         acc_manifest["version"]
         == acc_manifest["employee_config_v2"]["identity"]["version"]
-        == "1.1.1"
+        == "1.1.2"
     )
 
     calls: list[dict] = []

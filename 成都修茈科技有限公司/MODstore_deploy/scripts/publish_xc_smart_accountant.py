@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +35,62 @@ def _pack_dir() -> Path:
     return modstore_library_path() / PKG_ID
 
 
+def _load_host_signing():
+    """加载宿主发布签名/验签实现（复用内置受信公钥，不引入新的信任根）。"""
+    xc_override = os.environ.get("XCMAX_XC_DIR", "").strip()
+    xc_dir = Path(xc_override).expanduser().resolve() if xc_override else ROOT.parents[1] / "xc"
+    signing_module = xc_dir / "app" / "infrastructure" / "mods" / "package_signing.py"
+    if not signing_module.is_file():
+        raise RuntimeError(f"找不到宿主签名模块：{signing_module}")
+    if str(xc_dir) not in sys.path:
+        sys.path.insert(0, str(xc_dir))
+    from app.infrastructure.mods.package_signing import (
+        sign_members,
+        verify_signed_package_bytes,
+    )
+
+    return sign_members, verify_signed_package_bytes
+
+
+def _signing_key_path() -> tuple[Path, Path | None]:
+    """获取生产 Ed25519 签名私钥；未配置密钥时 fail-closed 拒绝发布未签名包。"""
+    path = os.environ.get("MODSTORE_SIGNING_PRIVATE_KEY_PATH", "").strip()
+    if path:
+        key_path = Path(path).expanduser()
+        if not key_path.is_file():
+            raise RuntimeError(f"签名私钥文件不存在：{key_path}")
+        return key_path, None
+    pem = os.environ.get("MODSTORE_SIGNING_PRIVATE_KEY_PEM", "").strip()
+    if pem:
+        fd, tmp_name = tempfile.mkstemp(prefix="xc-mod-sign-", suffix=".pem")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(pem)
+        os.chmod(tmp_name, 0o600)
+        return Path(tmp_name), Path(tmp_name)
+    raise RuntimeError(
+        "缺少 MODSTORE_SIGNING_PRIVATE_KEY_PATH / MODSTORE_SIGNING_PRIVATE_KEY_PEM，拒绝发布未签名员工包"
+    )
+
+
+def _sign_zip_bytes(zip_bytes: bytes, manifest: dict, private_key: Path) -> bytes:
+    sign_members, verify_signed_package_bytes = _load_host_signing()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as src:
+        members = [
+            (info.filename, src.read(info.filename))
+            for info in src.infolist()
+            if not info.is_dir()
+        ]
+    signature_bytes = sign_members(members, manifest, private_key)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+        for name, content in members:
+            dst.writestr(name, content)
+        dst.writestr("META-INF/signature.json", signature_bytes)
+    signed = out.getvalue()
+    verify_signed_package_bytes(signed)
+    return signed
+
+
 def main() -> int:
     from modstore_server.catalog_store import (
         append_package,
@@ -52,6 +110,12 @@ def main() -> int:
 
     raw_mf = json.loads(mf_path.read_text(encoding="utf-8"))
     zip_bytes = build_employee_pack_zip_for_library(PKG_ID, raw_mf, pack_dir=pack_dir)
+    key_path, key_cleanup = _signing_key_path()
+    try:
+        zip_bytes = _sign_zip_bytes(zip_bytes, raw_mf, key_path)
+    finally:
+        if key_cleanup is not None:
+            key_cleanup.unlink(missing_ok=True)
     rec = {
         "id": PKG_ID,
         "name": META["name"],
