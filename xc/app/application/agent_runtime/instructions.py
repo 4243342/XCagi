@@ -81,12 +81,13 @@ GOAL_REVIEW_RULES = (
 )
 
 
-def goal_instructions(system_prompt: str, *, policy: dict[str, Any] | None = None) -> str:
+def goal_instructions(
+    system_prompt: str, *, policy: dict[str, Any] | None = None, surface: str = "chat"
+) -> str:
     """One decision kernel; the host authorizes actions and verifies outcomes."""
     instructions = system_prompt + "\n\n" + REPLANNING_STRATEGY_PROMPT
     instructions += (
-        "\n\n工作方式（像真正的执行型 Agent 一样思考和行动）："
-        "先明确用户要的结果和验收标准，判断是纯回复还是要实际操作。"
+        "\n\n工作方式：先明确用户要的结果与验收，判断是纯回复还是实际操作。"
         "需要实际操作时，先看现有事实和可用能力，再动手；每次只选当前最必要的一步，"
         "用完真实工具回执再决定下一步，有依赖就等前一步结果，不凭想象推进。"
         "成功回执要核对是否真的满足目标；失败回执要先读原因，分清是参数、权限审批、缺信息还是能力不可用，"
@@ -121,7 +122,7 @@ def goal_instructions(system_prompt: str, *, policy: dict[str, Any] | None = Non
         "不要把一次调用、等待审批、计划或模型自称当作任务完成；"
         "结束前检查目标是否真正完成，完成就直接说清实际结果，"
         "没完成就说清已经做到哪一步、卡在哪里、下一步需要用户做什么。"
-        "不要为了显得聪明而堆砌计划或术语，用最短路径把事做成，并用事实汇报。"
+        "不要堆砌计划或术语，用最短路径做成并用事实汇报。"
         "\n\n你是本任务唯一的动态决策执行者。先判断用户要的是文本交付还是实际操作。"
         "纯解释、翻译、写作、方案、代码示例等只需生成回复的任务，直接交付完整正文；"
         "此类目标不要求目录、上传ID、文件写入或执行权限，不得因为缺工具而反复向用户追问。"
@@ -230,7 +231,9 @@ def goal_instructions(system_prompt: str, *, policy: dict[str, Any] | None = Non
                 allow_nan=False,
             )
         )
-    return instructions
+    from app.application.agent_runtime.chat import with_delegation_rule
+
+    return with_delegation_rule(instructions, surface)
 
 
 def frozen_developer_instructions(run: Any, system_prompt: str) -> str:

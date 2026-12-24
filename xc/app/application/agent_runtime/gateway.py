@@ -497,7 +497,7 @@ async def run_runtime_task_async(
             policy = runtime_instructions.parse_decomposition_policy(
                 runtime_instructions.DECOMPOSITION_POLICY
             )
-            developer_instructions = _goal_instructions(system_prompt, policy=policy)
+            developer_instructions = _goal_instructions(system_prompt, policy=policy, surface=surface)
             parent = AgentRun(
                 user_id=owner, message=task, run_id=resolved_id, intent="xiaox.runtime"
             )

@@ -256,3 +256,51 @@ def test_product_roster_checks_the_delivered_answer(setup_runtime, case):
     assert _delivery_outcome_matches(store.run, public_runtime_result(saved))
     saved["output"] = "001 甲 9"
     assert not _delivery_outcome_matches(store.run, public_runtime_result(saved))
+
+
+def test_chat_surface_goal_instructions_require_named_employee_delegation():
+    from app.application.agent_runtime.instructions import goal_instructions
+
+    text = goal_instructions("你是小C")
+    assert "XC智能会计" in text and "employee" in text
+    assert "冒充该员工代答" in text
+    assert "目标声明" in text
+
+
+def test_employee_surface_goal_instructions_never_delegate_to_self():
+    from app.application.agent_runtime.instructions import goal_instructions
+
+    text = goal_instructions("你是「XC智能会计」员工包", surface="employee")
+    assert "冒充该员工代答" not in text, "内层员工本体不得收到委派他人的指令"
+    assert "执行结果以宿主回执为准" in text, "原有安全核验底线保留"
+
+
+from tests.fixtures.xiaox_runtime import setup_gateway as setup_gateway
+
+
+def test_gateway_binds_delegation_rule_only_for_chat_surface(setup_gateway):
+    import asyncio
+    from dataclasses import replace
+
+    async def run_both():
+        base_ctx = {
+            k: v for k, v in setup_gateway.context.items() if k not in ("employee_id", "turn_id")
+        }
+        base_ctx["turn_id"] = "request-chat-surface-rule"
+        settings = replace(
+            setup_gateway.settings,
+            surfaces=tuple(dict.fromkeys((*setup_gateway.settings.surfaces, "chat", "employee"))),
+        )
+        r1 = await setup_gateway.invoke(runtime_context=base_ctx, settings=settings)
+        p1 = setup_gateway.repository.get(r1["run_id"])
+        ctx2 = {**base_ctx, "employee_id": "xc-smart-accountant", "turn_id": "request-two-emp"}
+        r2 = await setup_gateway.invoke(runtime_context=ctx2, settings=settings)
+        p2 = setup_gateway.repository.get(r2["run_id"])
+        return (
+            p1.metadata["_xiaox_developer_instructions"],
+            p2.metadata["_xiaox_developer_instructions"],
+        )
+
+    chat_text, emp_text = asyncio.run(run_both())
+    assert "冒充该员工代答" in chat_text
+    assert "冒充该员工代答" not in emp_text

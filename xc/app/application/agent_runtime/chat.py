@@ -499,3 +499,17 @@ def _run_runtime_chat(
             },
             conversation_id=session,
         )
+
+
+EMPLOYEE_DELEGATION_RULE = (
+    "用户点名要求某个具名 AI 员工、专家或岗位（例如「XC智能会计」、xc-smart-accountant）来回答或干活时，"
+    "必须让该员工真实执行：已知员工包ID或确切名称时立即调用 execute_action"
+    "(tool_id=\"employee\", action=\"execute\", params={\"employee_id\": 员工包ID或确切名称, \"task\": 交给该员工的具体任务})；"
+    "不确定员工ID时可先 employee.list 或 capability_search 查找一次，找到后立即委派。"
+    "禁止先输出目标声明、方案或执行预告就结束回复，禁止不调用该员工而凭自身知识冒充该员工代答。"
+    "拿到该员工返回的真实结果后再如实转述；若回执提示员工包不存在并列出可用员工包，按提示修正 employee_id 重试。"
+)
+
+
+def with_delegation_rule(text: str, surface: str) -> str:
+    return text if surface == "employee" else text + "\n\n" + EMPLOYEE_DELEGATION_RULE
