@@ -64,6 +64,44 @@ def test_draft_instructions_require_direct_delivery_without_internal_ids():
     assert "不得为对话内修订索要任务或目标内部 ID" in _INSTRUCTIONS
 
 
+def test_instructions_and_employee_describe_guide_real_delegation(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application.agent_runtime.chat import _INSTRUCTIONS
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge, mcp_tool_definitions
+
+    assert "禁止" in _INSTRUCTIONS and "代答" in _INSTRUCTIONS
+    assert "employee_id" in _INSTRUCTIONS
+    tools = {tool.name: tool for tool in mcp_tool_definitions()}
+    assert "employee" in tools["capability_describe"].description
+    assert "employee_id" in tools["execute_action"].description
+
+    spec = SimpleNamespace(tool_id="employee", action="execute")
+    seen = []
+
+    def fake_get(tool_id, action):
+        seen.append((tool_id, action))
+        return spec if (tool_id, action) == ("employee", "execute") else None
+
+    monkeypatch.setattr("app.infrastructure.xiaox.tools.get_tool_action_spec", fake_get)
+    monkeypatch.setattr(
+        "app.application.capability_catalog.authorized_tool_specs",
+        lambda context, **kwargs: {("employee", "execute"): spec}
+        if kwargs.get("specs") == {("employee", "execute"): spec}
+        else {},
+    )
+    monkeypatch.setattr(XiaoxToolBridge, "_allowed", lambda s, b, p: True)
+    bridge = XiaoxToolBridge.__new__(XiaoxToolBridge)
+    binding = SimpleNamespace(context={}, run=SimpleNamespace(metadata={}))
+    for args in (
+        {"tool_id": "employee.execute"},
+        {"identity": "employee.execute"},
+        {"tool_id": "employee", "action": "execute"},
+    ):
+        assert bridge.authorized_action_spec(binding, args, describe=True) is spec
+    assert seen[:3] == [("employee", "execute")] * 3
+
+
 def test_goal_instructions_reuse_verified_probe_receipts():
     from app.application.agent_runtime.chat import _INSTRUCTIONS
     from app.application.agent_runtime.instructions import goal_instructions

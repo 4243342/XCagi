@@ -171,3 +171,22 @@ def test_complete_affirmative_directive_can_release_stored_plan(text):
     context = {}
     assert apply_turn_execution_mode(data, context, text) == "execute"
     assert data["execution_mode"] == context["_runtime_execution_mode"] == "execute"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "请立即执行以下派活：回答小规模纳税人增值税征收率",
+        "请立即执行以下派活",
+        "请直接执行。会计恒等式是什么",
+        "请按方案执行。任务是把会计的回答带回给我",
+    ],
+)
+def test_execute_directive_with_task_payload_or_trailing_detail(text):
+    from app.application.ai_chat.dialogue_memory import apply_turn_execution_mode
+    from app.domain.task_lifecycle.execution_mode import requested_mode_from_text
+
+    assert requested_mode_from_text(text) == "execute"
+    data, context = {}, {}
+    assert apply_turn_execution_mode(data, context, text) == "execute"
+    assert data["execution_mode"] == context["_runtime_execution_mode"] == "execute"

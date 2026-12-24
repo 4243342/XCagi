@@ -1047,7 +1047,9 @@ def execute_queued_runtime(repository: Any, execution: Any, owner: str) -> dict[
         context = run.metadata.get("runtime_context") or {}
         pending = run.metadata.get("_xiaox_queued_request") or {}
         original = (run.metadata.get("runtime_requests") or {}).get(pending.get("request_key"), {})
-        if context.get("session_id") or context.get("conversation_id"):
+        if (context.get("session_id") or context.get("conversation_id")) and not context.get(
+            "parent_run_id"
+        ):
             from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
 
             reconcile_queued_chat_reply(

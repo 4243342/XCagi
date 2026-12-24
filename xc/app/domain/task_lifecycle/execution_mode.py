@@ -75,6 +75,12 @@ _DEFERRED_CONDITION = re.compile(r"(?:.{2,}[后前]|之后|以后|之前|以前)
 _CURRENT_AUTHORIZATION = re.compile(r"现在|本轮|本次|这次|确认|同意|授权|批准")
 # Require a complete, bounded directive instead of guessing from arbitrary prose.
 _EXECUTE_SUFFIX = re.compile(r"(?:(?:这个|当前|该|本)?(?:方案|计划))?\s*(?:吧)?[！!]?")
+_EXECUTE_TASK_SUFFIX = re.compile(
+    r"^(?:以下|如下|下面|下述)(?:的)?(?:派活|任务|指令|工作|事项|内容|问题|步骤)?(?:[：:，,]\s*.*)?$"
+)
+_TRAILING_QUALIFIER = re.compile(
+    r"审核|审批|批准|确认|举例|假设|为什么|为何|条件|前提|授权|风险|不要|先等|等等|暂缓|再说|还是"
+)
 
 
 def requests_plan_document(text: str) -> bool:
@@ -111,10 +117,14 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
         elif action:
             prefix = clause[: action.start()]
             suffix = clause[action.end() :].lstrip()
+            suffix_ok = bool(_EXECUTE_SUFFIX.fullmatch(suffix)) or (
+                bool(_EXECUTE_TASK_SUFFIX.fullmatch(suffix))
+                and not any(word in suffix for word in ("不要", "别", "吗", "为什么"))
+            )
             imperative = (
                 _EXECUTE_PREFIX.fullmatch(prefix)
                 and not clause.endswith(("?", "？", "吗", "么"))
-                and _EXECUTE_SUFFIX.fullmatch(suffix)
+                and suffix_ok
             )
             # A new sentence can authorize after a wait; a comma/transition cannot.
             after_wait = _CURRENT_AUTHORIZATION.search(prefix) and re.search(
@@ -126,8 +136,9 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
                 mode = "plan"
         elif _PLAN_REQUEST.search(clause) or any(phrase in clause for phrase in _PLAN_PHRASES):
             mode = "plan"
-        elif mode == "execute" and clause:
-            # Unclassified trailing prose may qualify or retract the directive.
+        elif mode == "execute" and clause and _TRAILING_QUALIFIER.search(clause):
+            # Only qualifying or retracting prose revokes the directive; ordinary
+            # task details after "直接执行" keep the user in execute mode.
             mode = "plan"
     return mode
 

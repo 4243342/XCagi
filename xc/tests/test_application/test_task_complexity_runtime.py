@@ -656,6 +656,30 @@ def test_unknown_assessment_blocks_writes_but_original_read_pipeline_collects_ev
     assert len(seen) == 1
 
 
+def test_assess_feedback_and_delegation_gate(setup_factory):
+    from app.application.agent_runtime.task_complexity import execution_advice
+
+    setup = setup_factory()
+    bad = {**_report(tools=["customers.query"]), "confidence": "bad"}
+    rejected = _assess(setup, bad)["complexity"]
+    assert rejected["status"] == "unknown" and any("confidence" in r for r in rejected["reasons"])
+    mixed = _report(tools=["execute_action", "capability_search", "customers.query"])
+    accepted = _assess(setup, mixed)["complexity"]
+    assert accepted["status"] == "assessed", accepted["reasons"]
+    md = setup.store.get(setup.run.run_id).run.metadata
+    assert md[KEY]["assessment"]["required_tools"] == ["customers.query"]
+
+    binding = SimpleNamespace(run=setup.store.get(setup.run.run_id).run, context={}, metadata={})
+    mk = SimpleNamespace
+    spec = mk(tool_id="employee", action="execute", risk="medium", is_read_only_call=lambda p: False)
+    params = {"employee_id": "acc", "task": "税率"}
+    assert execution_advice(binding, spec, params) is None
+    write = mk(tool_id="c", action="create", risk="high", is_read_only_call=lambda p: False)
+    assert execution_advice(binding, write, {})["error_code"] == "complexity_assessment_required"
+    binding.run.metadata[KEY]["status"] = "blocked"
+    assert execution_advice(binding, spec, params)["error_code"] == "complexity_assessment_required"
+
+
 def test_c1_high_risk_assessment_preserves_original_approval_and_deduplication(setup_factory):
     setup = setup_factory(inventory_kind="write")
     report = _report(tools=["customers.create"])

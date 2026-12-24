@@ -34,6 +34,21 @@ KEY = "task_complexity"
 CONFIG_KEY = "task_complexity_config"
 EVENT = "runtime.complexity.assessed"
 _MAX_ASSESSMENTS = 32
+_HOST_BRIDGE_TOOLS = frozenset(
+    {
+        "execute_action",
+        "execute_read",
+        "capability_search",
+        "capability_describe",
+        "assess_task",
+        "task_plan_read",
+        "task_plan_revise",
+        "task_evidence",
+        "task_recovery_context",
+        "request_input",
+        "revise_task_plan",
+    }
+)
 logger = logging.getLogger(__name__)
 
 
@@ -254,7 +269,11 @@ def _facts_view(facts: dict[str, Any]) -> dict[str, Any]:
             "non_idempotent_tools",
             "unknown_reversibility_tools",
         }
-    } | {"available_tool_count": len(facts["available_tools"])}
+    } | {
+        "available_tool_count": len(facts["available_tools"]),
+        "available_tools_sample": sorted(facts["available_tools"])[:80],
+        "required_tools_format": "企业能力 tool_id.action（如 employee.execute、dataset_rag.query）；不要填 execute_action 等宿主工具名",
+    }
 
 
 def _host_facts(bridge: Any, binding: Any) -> dict[str, Any]:
@@ -467,8 +486,17 @@ def assess_task(bridge: Any, binding: Any, arguments: dict[str, Any]) -> dict[st
             "error_code": "complexity_observation_changed",
             "complexity": complexity_view(binding.run),
         }
+    assessment_input = copy.deepcopy(arguments["assessment"])
+    if isinstance(assessment_input, dict) and isinstance(
+        assessment_input.get("required_tools"), list
+    ):
+        assessment_input["required_tools"] = [
+            tool
+            for tool in assessment_input["required_tools"]
+            if tool not in _HOST_BRIDGE_TOOLS
+        ]
     assessed = evaluate_complexity(
-        arguments["assessment"],
+        assessment_input,
         binding.run.metadata["runtime_goal_contract"],
         facts=facts,
         previous=binding.run.metadata.get(KEY),
@@ -525,6 +553,15 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
     current = binding.run.metadata.get(KEY) or {}
     required = (current.get("assessment") or {}).get("required_tools") or []
     read_only = spec.is_read_only_call(params)
+    if (
+        (spec.tool_id, spec.action) == ("employee", "execute")
+        and current.get("status") != "blocked"
+        and not binding.run.metadata.get("task_complexity_reassessment")
+        and binding.run.metadata.get("ai_cost_budget_exceeded") is not True
+    ):
+        # Delegation already binds a frozen subtask contract, human approval card,
+        # budget reservation and the employee's own gated runtime loop.
+        return None
     blocked = (
         current.get("status") in {"unknown", "blocked"}
         or current.get("reassessment_required")
