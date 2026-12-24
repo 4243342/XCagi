@@ -48,10 +48,8 @@ from pathlib import Path
 CROSS_CUTTING = {
     "ai_helpers",
     "async_runtime",
-    "decorators",
     "deployment",
     "distillation_paths",
-    "error_handling",
     "http_tls",
     "json_safe",
     "metrics",
@@ -91,7 +89,6 @@ DOMAIN_TARGETS = {
     # security（safe_download_path 兼涉 path_io，此处归 security 为主）
     "password_hash": ("security", "security"),
     "secure_filename": ("security", "security"),
-    "security_middleware": ("security", "security"),
     "safe_download_path": ("security", "security"),
     "proxy_env": ("security", "security"),
     # logging
@@ -100,7 +97,6 @@ DOMAIN_TARGETS = {
     "audit_events": ("logging", "logging"),
     "audit_logger": ("logging", "logging"),
     # performance
-    "performance_config": ("performance", "performance"),
     "performance_initializer": ("performance", "performance"),
     "performance_monitor": ("performance", "performance"),
     "query_optimizer": ("performance", "performance"),
