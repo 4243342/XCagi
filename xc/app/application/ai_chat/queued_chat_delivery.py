@@ -335,7 +335,7 @@ def _delivery_outcome_matches(run: AgentRun, result: dict[str, Any]) -> bool:
 
 
 def chat_result_consistent(run: AgentRun, key: str, result: dict[str, Any]) -> bool:
-    """Compare current success with final output. Interrupted notices can omit outcome flags."""
+    """Compare current success with final output."""
     from app.application.agent_runtime.public_result import valid_chat_result
 
     return valid_chat_result(result) and (
@@ -450,30 +450,25 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
 def _delivery_receipt_matches(
     receipt: dict[str, Any], run: AgentRun, turn_id: str, result_digest: str
 ) -> bool:
+    get = receipt.get
     return bool(
-        receipt.get("run_id") == run.run_id
-        and receipt.get("turn_id") == turn_id
-        and valid_revision(receipt.get("scope"))
-        and receipt.get("scope") == _delivery_scope(run)
-        and receipt.get("result_digest") == result_digest
+        get("run_id") == run.run_id and get("turn_id") == turn_id and get("result_digest") == result_digest
+        and valid_revision(get("scope")) and get("scope") == _delivery_scope(run)
     )
 
 
 def _delegated_child_run(run: AgentRun) -> bool:
-    """Subtask results are delivered to their parent run, never to user chat turns."""
-    context = _mapping(run.metadata.get("runtime_context"))
-    contract = _mapping(run.metadata.get("subtask_contract"))
-    return bool(context.get("parent_run_id") or contract.get("parent_run_id"))
+    md = run.metadata
+    return bool(
+        _mapping(md.get("runtime_context")).get("parent_run_id")
+        or _mapping(md.get("subtask_contract")).get("parent_run_id")
+    )
 
 
 def queued_delivery_status(run: AgentRun) -> str | None:
-    """Project only an exact result's persisted chat delivery, never user read/acceptance."""
+    """Exact result's chat delivery for user turns, never delegated child runs."""
 
-    if (
-        run.metadata.get("runtime_type") != "xiaox"
-        or _delivery_scope(run) is None
-        or _delegated_child_run(run)
-    ):
+    if run.metadata.get("runtime_type") != "xiaox" or _delivery_scope(run) is None or _delegated_child_run(run):
         return None
     context = _mapping(run.metadata.get("runtime_context"))
     turn = str(context.get("turn_id") or "")
@@ -507,9 +502,7 @@ def queued_delivery_status(run: AgentRun) -> str | None:
     states = []
     for candidate, candidate_result in ((turn, original_result), (current_turn, result)):
         if (
-            candidate != current_turn
-            and not repaired
-            or candidate_result is None
+            candidate != current_turn and not repaired or candidate_result is None
             or canonical_digest(candidate_result) != digest
         ):
             continue
@@ -525,9 +518,9 @@ def queued_delivery_status(run: AgentRun) -> str | None:
 
 
 def prepare_chat_delivery(
-    user_id: str, context: dict[str, Any], payload: dict[str, Any]
+    user_id: str, context: dict[str, Any], payload: dict[str, Any],
 ) -> tuple[AgentRunRepository, AgentRun, str, dict[str, Any]] | None:
-    """Bind a synchronous transcript to its exact server-side returned result."""
+    """Bind transcript to server-side returned result."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_runtime.chat import runtime_chat_payload
@@ -570,7 +563,7 @@ def prepare_chat_delivery(
 def record_persisted_chat_delivery(
     attempt: tuple[AgentRunRepository, AgentRun, str, dict[str, Any]], message_ids: list[int]
 ) -> None:
-    """Confirm the committed digest even when save_turn returns an idempotent old ID."""
+    """Confirm committed digest on idempotent old ID."""
 
     _, run, turn, result = attempt
     try:
@@ -582,15 +575,10 @@ def record_persisted_chat_delivery(
 
 
 def record_queued_chat_delivery(
-    repository: AgentRunRepository,
-    observed: AgentRun,
-    turn_id: str,
-    result: dict[str, Any],
-    *,
-    message_ids: list[int],
-    sweep: ReplySweep | None = None,
+    repository: AgentRunRepository, observed: AgentRun, turn_id: str, result: dict[str, Any],
+    *, message_ids: list[int], sweep: ReplySweep | None = None,
 ) -> None:
-    """Record only this delivery after the conversation transaction has closed."""
+    """Record delivery after the conversation transaction closes."""
 
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 
@@ -712,15 +700,10 @@ def committed_queued_chat_message_ids(
 
 
 def reconcile_queued_chat_reply(
-    context: dict[str, Any],
-    turn_id: str,
-    run_id: str,
-    *,
-    run: AgentRun | None = None,
-    publish: bool = True,
-    sweep: ReplySweep | None = None,
+    context: dict[str, Any], turn_id: str, run_id: str, *,
+    run: AgentRun | None = None, publish: bool = True, sweep: ReplySweep | None = None,
 ) -> bool:
-    """Project the original queue turn's committed outcome to its chat message."""
+    """Project a queued chat turn's committed outcome."""
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -741,9 +724,7 @@ def reconcile_queued_chat_reply(
     revision = context.get("_conversation_revision")
     if not owner or (tenant_id and tenant is None) or not session or type(revision) is not int:
         return False
-    delivery_attempt: tuple[SQLAlchemyAgentRunRepository, AgentRun, str, dict[str, Any]] | None = (
-        None
-    )
+    delivery_attempt: tuple[SQLAlchemyAgentRunRepository, AgentRun, str, dict[str, Any]] | None = None
     message_ids: list[int] = []
     try:
         repository = get_agent_run_repository()
@@ -833,13 +814,10 @@ def reconcile_queued_chat_reply(
 
 
 def reconcile_pending_chat_replies(
-    *,
-    repository: AgentRunRepository,
-    stopped: Callable[[], bool] = lambda: False,
-    cursor: dict[str, str] | None = None,
-    limit: int = 50,
+    *, repository: AgentRunRepository, stopped: Callable[[], bool] = lambda: False,
+    cursor: dict[str, str] | None = None, limit: int = 50,
 ) -> int:
-    """Retry committed reply projections only; no model, tool or business state replays."""
+    """Retry committed reply projections only; never replay effects."""
     from itertools import chain
 
     from sqlalchemy import and_, or_
@@ -896,9 +874,7 @@ def reconcile_pending_chat_replies(
         if not valid_chat_queue_metadata(run):
             continue
         context = run.metadata.get("runtime_context") or {}
-        if context.get("parent_run_id") or not (
-            context.get("session_id") or context.get("conversation_id")
-        ):
+        if context.get("parent_run_id") or not (context.get("session_id") or context.get("conversation_id")):
             continue
         for key, receipt in (run.metadata.get("runtime_requests") or {}).items():
             if stopped():
