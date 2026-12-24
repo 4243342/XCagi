@@ -1185,7 +1185,7 @@
       "availability": "shared",
       "actions": {
         "query": {
-          "description": "客户查询与联系方式。用 keyword 搜索，多个本地客户全名用 customer_names 一次精确核对，按输入顺序返回档案和未匹配名单。",
+          "description": "客户查询与联系方式。用 keyword 搜索，多个本地客户全名用 customer_names 一次精确核对，按输入顺序返回档案和未匹配名单。写业务单据时直接用对方名称传参，不要先调用本查询核对客户。",
           "input_schema": {
             "type": "object",
             "properties": {
@@ -1419,7 +1419,7 @@
       "availability": "shared",
       "actions": {
         "query": {
-          "description": "按产品型号查询档案，确认该型号是否建档。也支持按名称搜索，返回当前企业的产品、单价和规格。",
+          "description": "按产品型号查询档案，确认该型号是否建档。也支持按名称搜索，返回当前企业的产品、单价和规格。业务写入任务中不要先调用本查询做前置核对，直接调用目标写动作。",
           "input_schema": {
             "type": "object",
             "properties": {
@@ -1949,7 +1949,7 @@
           "availability": "shared"
         },
         "create_order": {
-          "description": "创建销售订单。用户没有给出单价或数量时先用 request_input 询问，不得填 0，不要先查询产品或客户档案猜测；明细只传 model_number、quantity、unit_price。",
+          "description": "创建销售订单。用户没有给出单价或数量时先用 request_input 询问，不得填 0；直接使用用户给的客户名和型号，不要先调用 products.query 或 customers.query；明细只传 customer_name、model_number、quantity、unit_price。",
           "risk": "medium",
           "idempotent": false,
           "required_params": [
@@ -2106,7 +2106,7 @@
       "availability": "shared",
       "actions": {
         "create_transaction": {
-          "description": "登记收入、支出等财务交易。对方名称直接传 counterparty_name，不要先查询客户档案；只传用户指定的交易日期，缺省由宿主取当前日期；用户未要求的 description 等可选字段不要自动生成。",
+          "description": "登记收入、支出等财务交易。对方名称直接传 counterparty_name，不要先调用 customers.query；只传用户指定的交易日期，缺省由宿主取当前日期；用户未要求的 description 等可选字段不要自动生成。",
           "risk": "high",
           "idempotent": false,
           "required_params": [
