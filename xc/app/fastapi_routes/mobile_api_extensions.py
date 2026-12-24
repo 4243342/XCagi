@@ -381,10 +381,16 @@ _worklists = WorklistRoutes(
     WorklistRoutesPorts(
         read_models=_read_models,
         employee_ssot_payload=contracts.late_callback(lambda: _employee_ssot_payload),
+        session_owner=backends.session_owner,
+        session_id=_mobile_session_id_from_request,
     ),
     get_mobile_user,
 )
 mobile_approval_list = _worklists.mobile_approval_list
+mobile_approval_detail = _worklists.mobile_approval_detail
+mobile_approval_approve = _worklists.mobile_approval_approve
+mobile_approval_reject = _worklists.mobile_approval_reject
+mobile_inventory = _worklists.mobile_inventory
 mobile_customers = _worklists.mobile_customers
 mobile_shipments = _worklists.mobile_shipments
 mobile_employee_ssot = _worklists.mobile_employee_ssot

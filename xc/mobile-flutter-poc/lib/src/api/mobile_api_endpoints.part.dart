@@ -76,9 +76,9 @@ class XcagiMobileEndpoints {
   static const financeSummary = 'api/finance/summary';
   static const aiChat = 'api/ai/chat';
   static const aiChatStream = 'api/ai/chat/stream';
-  static const approvalDetailTemplate = 'api/approval/requests/{id}';
-  static const approvalApproveTemplate = 'api/approval/requests/{id}/approve';
-  static const approvalRejectTemplate = 'api/approval/requests/{id}/reject';
+  static const approvalDetailTemplate = '$base/approval/requests/{id}';
+  static const approvalApproveTemplate = '$base/approval/requests/{id}/approve';
+  static const approvalRejectTemplate = '$base/approval/requests/{id}/reject';
   static const marketAccountSync = 'api/market/account-sync';
   static const marketSessionHandoff = 'api/market/session-handoff';
   static const marketSendPhoneCode = 'api/market/send-phone-code';
@@ -130,7 +130,7 @@ class XcagiMobileEndpoints {
   static const conversationDeleteTemplate =
       '$base/conversations/{conversationId}';
   static const paymentQueryTemplate = '$base/payment/query/{outTradeNo}';
-  static const inventoryItems = 'api/inventory/items';
+  static const inventoryItems = '$base/inventory';
   static const imMessagesTemplate = '$base/im/conversations/{id}/messages';
   static const adminEmployeePendingQuestions =
       '$base/admin/employee-pending-questions';

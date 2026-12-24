@@ -75,7 +75,11 @@ String chatReceiptText(Object? result, String turnId, String fallback) {
       (state == 'completed' && (rows.any((row) => row['success'] == false || row['pending_approval'] == true || row['requires_token'] == true) ||
           states.any((state) => state != 'completed')));
   if (uncertain || state == 'outcome_unknown') state = 'unknown';
-  if (state.isNotEmpty && !const ['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].contains(state)) {
+  final terminalFailure = receipt['success'] == false &&
+      receipt['requires_reconciliation'] != true &&
+      receipt['requires_confirmation'] != true &&
+      receipt['needs_user_input'] != true;
+  if (!terminalFailure && state.isNotEmpty && !const ['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].contains(state)) {
     throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
         message: state == 'unknown' ? '原任务结果待核对，请读取原任务状态，勿重复提交。'
             : _chatResultText(result).ifEmpty('原任务尚未完成，请核对原任务状态，勿重复提交。'),

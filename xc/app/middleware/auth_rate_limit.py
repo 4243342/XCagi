@@ -20,6 +20,7 @@ _AUTH_PREFIXES = (
     "/api/auth/reset-password",
     "/api/auth/qr/issue",
     "/api/mobile/v1/auth/login",
+    "/api/mobile/v1/auth/register",
     "/api/mobile/v1/auth/qr/confirm",
 )
 

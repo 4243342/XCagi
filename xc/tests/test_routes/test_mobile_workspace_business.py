@@ -52,7 +52,9 @@ def test_shipment_aliases_keep_original_dependencies_and_no_broad_proxy(native):
         source = next(
             r
             for r in original.routes
-            if r.endpoint is route.endpoint and r.methods == route.methods
+            if r.endpoint is route.endpoint
+            and r.methods == route.methods
+            and r.path == "/api" + route.path.removeprefix("/workspace")
         )
         assert route.dependencies[1:] == source.dependencies
         request = Request({"type": "http", "path": "/api/mobile/v1" + route.path, "headers": []})

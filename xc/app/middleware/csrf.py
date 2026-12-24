@@ -95,6 +95,7 @@ def _csrf_exempt_public_auth(scope: Scope) -> bool:
         or path.endswith("/api/auth/logout")
         or path.endswith("/api/auth/qr/issue")
         or path.endswith("/api/mobile/v1/auth/login")
+        or path.endswith("/api/mobile/v1/auth/register")
         or path.endswith("/api/mobile/v1/auth/login-with-phone-code")
         or path.endswith("/api/mobile/v1/auth/refresh")
         or path.endswith("/api/mobile/v1/auth/oidc/exchange")

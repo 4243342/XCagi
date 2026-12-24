@@ -440,7 +440,8 @@ class _ChatScreenState extends _ChatStateActions
     required bool isSentByMe,
     MessageGroupStatus? groupStatus,
   }) {
-    final originalIndex = _messages.indexWhere((item) => item.id == message.id);
+    final localId = message.id.contains('#') ? message.id.split('#').first : message.id;
+    final originalIndex = _messages.indexWhere((item) => item.id == localId);
     if (originalIndex < 0) return const SizedBox.shrink();
     final original = _messages[originalIndex];
     final isActiveRelay = _sending &&
@@ -464,8 +465,10 @@ class _ChatScreenState extends _ChatStateActions
         _draftFocus.requestFocus();
       },
       onDelete: () => _deleteMessageAt(originalIndex),
-      onResend:
-          [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status) ? () => _readOriginalChatTurn(original) : null,
+      onResend: !original.terminalFailure &&
+              [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status)
+          ? () => _readOriginalChatTurn(original)
+          : null,
       feedback: _repository != null && original.role == ChatRole.assistant &&
               original.turnId.isNotEmpty &&
               const {ConversationType.pinnedAssistant, ConversationType.aiTask}.contains(widget.conversation.type)

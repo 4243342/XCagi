@@ -110,6 +110,40 @@ void main() {
     expect(find.text('结果未确认'), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, '核对结果'));
     expect(reads, 2);
+  });
+
+  testWidgets('terminal model failure shows real reason without receipt prompt',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: MessageBubble(
+          message: const ChatMessage(
+            id: 't-terminal',
+            conversationId: 'pinned:assistant',
+            role: ChatRole.assistant,
+            body: '当前账号的模型登录已失效，请重新登录。',
+            timeText: '',
+            status: ChatDeliveryStatus.failed,
+            terminalFailure: true,
+          ),
+          conversation: _conversation,
+          showAvatar: false,
+          userAvatarUrl: '',
+          aiAvatarUrl: null,
+          aiContentDescription: '小C',
+          hasEmployeeProfile: false,
+          onReply: () {},
+          onDelete: () {},
+          onResend: () {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('当前账号的模型登录已失效，请重新登录。'), findsOneWidget);
+    expect(find.text('结果待核对'), findsNothing);
+    expect(find.text('结果未确认'), findsNothing);
+    expect(find.widgetWithText(TextButton, '核对结果'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

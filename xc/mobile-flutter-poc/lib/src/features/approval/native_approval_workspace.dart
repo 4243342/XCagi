@@ -32,6 +32,8 @@ class _NativeApprovalWorkspaceState extends State<NativeApprovalWorkspace> {
   final _search = TextEditingController();
   String _statusFilter = '';
   bool get _enabled => _session.active && !_loading && !_busy && _error == null;
+  bool get _mobileV1 => widget.apiBase == 'api/mobile/v1/approval';
+  String get _adminApiBase => _mobileV1 ? 'api/approval' : widget.apiBase;
   @override
   void initState() {
     super.initState();
@@ -81,18 +83,23 @@ class _NativeApprovalWorkspaceState extends State<NativeApprovalWorkspace> {
           .firstWhere((v) => v > 0, orElse: () => 0);
       if (id <= 0) throw StateError('无法确认当前审批账号，请重新登录');
       final result = await _session.request(
-          '${widget.apiBase}/${tab == 2 ? 'flows' : 'requests'}',
+          '${tab == 2 ? _adminApiBase : widget.apiBase}/${tab == 2 ? 'flows' : 'requests'}',
           query: tab == 2
               ? {}
               : {
-                  tab == 0 ? 'approver_id' : 'applicant_id': '$id',
+                  if (_mobileV1)
+                    'box': tab == 0 ? 'todo' : 'mine'
+                  else
+                    (tab == 0 ? 'approver_id' : 'applicant_id'): '$id',
                   'page': '$page',
                   'page_size': '50',
                   if (tab == 1 && status.isNotEmpty) 'status': status,
                 });
-      final rows = _maps(result['data']);
-      final total =
-          int.tryParse('${_map(result['pagination'])['total']}') ?? rows.length;
+      final payload = result['data'];
+      final rows = _maps(payload is Map ? payload['items'] : payload);
+      final total = int.tryParse(
+              '${_map(payload is Map ? payload['pagination'] : result['pagination'])['total'] ?? _map(result['pagination'])['total']}') ??
+          rows.length;
       if (mounted && _session.active && ticket == _ticket) {
         final pages = ((total + 49) ~/ 50).clamp(1, 1000000);
         if (page > pages) {
@@ -140,7 +147,7 @@ class _NativeApprovalWorkspaceState extends State<NativeApprovalWorkspace> {
         context,
         MaterialPageRoute(
             builder: (_) => _ApprovalFlowForm(
-                session: _session, apiBase: widget.apiBase, initial: row)));
+                session: _session, apiBase: _adminApiBase, initial: row)));
     if (mounted && _session.active) await _load();
   }
 
@@ -161,7 +168,7 @@ class _NativeApprovalWorkspaceState extends State<NativeApprovalWorkspace> {
     });
     try {
       await _session.request(
-          '${widget.apiBase}/flows/${row['id']}${delete ? '' : '/active'}',
+          '$_adminApiBase/flows/${row['id']}${delete ? '' : '/active'}',
           method: delete ? 'DELETE' : 'PATCH',
           body: delete ? null : {'is_active': row['is_active'] != true});
       if (mounted && _session.active) await _load();
@@ -192,7 +199,7 @@ class _NativeApprovalWorkspaceState extends State<NativeApprovalWorkspace> {
     };
     try {
       final preview = await _session.request(
-          '${widget.apiBase}/requests/cleanup',
+          '$_adminApiBase/requests/cleanup',
           method: 'POST',
           body: {...body, 'dry_run': true});
       final count = int.tryParse('${_map(preview['data'])['matched']}') ?? 0;
@@ -209,7 +216,7 @@ class _NativeApprovalWorkspaceState extends State<NativeApprovalWorkspace> {
         return;
       }
       final result = await _session.request(
-          '${widget.apiBase}/requests/cleanup',
+          '$_adminApiBase/requests/cleanup',
           method: 'POST',
           body: {...body, 'dry_run': false});
       if (mounted && _session.active) {
@@ -565,12 +572,16 @@ class _ApprovalDetailState extends State<_ApprovalDetail> {
               detail['current_node_id'] == null);
   bool _owns(Map<String, Object?> detail) =>
       detail['applicant_id'] == widget.userId;
+  bool get _mobileV1 => widget.apiBase == 'api/mobile/v1/approval';
   bool _can(String action, Map<String, Object?> detail) => switch (action) {
         'approve' => _canReview(detail) && !_runtimeExpired(detail),
         'reject' => _canReview(detail),
-        'withdraw' => _owns(detail) &&
+        'withdraw' => !_mobileV1 &&
+            _owns(detail) &&
             const ['pending', 'in_progress'].contains(detail['status']),
-        'delete' => _owns(detail) && _finalStatuses.contains(detail['status']),
+        'delete' => !_mobileV1 &&
+            _owns(detail) &&
+            _finalStatuses.contains(detail['status']),
         _ => false,
       };
   @override

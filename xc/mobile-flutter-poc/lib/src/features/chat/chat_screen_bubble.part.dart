@@ -204,7 +204,8 @@ class MessageBubble extends StatelessWidget {
     final quote = message.quote?.trim() ?? '';
     final timeText = _formatBubbleTimeText(message.timeText);
     final completed = openReply && message.status == ChatDeliveryStatus.sent && message.body.isNotEmpty;
-    final needsReceipt = message.status == ChatDeliveryStatus.pending || message.status == ChatDeliveryStatus.failed;
+    final needsReceipt = !message.terminalFailure &&
+        (message.status == ChatDeliveryStatus.pending || message.status == ChatDeliveryStatus.failed);
     final avatarSlot = SizedBox(
       width: MessageAvatarLayout.bubbleAvatarReservedWidth,
       child: showAvatar ? Align(alignment: isUser ? Alignment.centerRight : Alignment.centerLeft, child: avatar) : null,

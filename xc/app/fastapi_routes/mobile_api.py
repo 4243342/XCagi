@@ -173,7 +173,7 @@ def _mobile_auth_error_response(
     )
 
 
-@router.post("/auth/register", response_model=dict[str, Any])
+@router.post("/auth/register")
 async def mobile_auth_register(body: MobileRegisterRequest):
     """移动端注册：复用桌面 ``/api/auth/register``，成功后直接签发 mobile JWT。"""
     from app.domain.auth import normalize_account_kind

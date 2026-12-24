@@ -419,4 +419,100 @@ void main() {
       'is_active': true
     });
   });
+
+  testWidgets(
+    'non-Mod mobile v1 base lists todo items and approves via mobile v1 endpoints',
+    (tester) async {
+      final api = _MobileV1ApprovalApi();
+      final repo = MobileRepository(client: api);
+      addTearDown(() async {
+        await repo.dispose();
+        api.dispose();
+      });
+      await tester.pumpWidget(MaterialApp(
+          home: NativeApprovalWorkspace(
+              repository: repo, apiBase: 'api/mobile/v1/approval')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('移动审批单'), findsOneWidget);
+      final listCall = api.calls.firstWhere(
+          (c) => c.path == 'api/mobile/v1/approval/requests');
+      expect(listCall.query['box'], 'todo');
+
+      await tester.tap(find.text('查看详情'));
+      await tester.pumpAndSettle();
+      expect(find.text('审批详情'), findsOneWidget);
+      expect(find.text('通过'), findsOneWidget);
+
+      await tester.tap(find.text('通过'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认通过'), findsOneWidget);
+      await tester.tap(find.text('确认通过'));
+      await tester.pumpAndSettle();
+
+      expect(api.approved, isTrue);
+      final write = api.calls.singleWhere((c) => c.method == 'POST');
+      expect(write.path, 'api/mobile/v1/approval/requests/5/approve');
+      expect(write.body?['opinion'], '同意');
+      expect(find.text('通过'), findsNothing);
+      expect(
+          api.calls.where((c) => c.path.startsWith('api/approval/')), isEmpty);
+    },
+  );
+}
+
+class _MobileV1ApprovalApi extends MobileApiClient {
+  _MobileV1ApprovalApi()
+      : super(
+            sessionStore: MemoryMobileSessionStore(MobileSessionData.empty
+                .copyWith(userId: 12, accessToken: 'tok')));
+  final calls = <({
+    String path,
+    String method,
+    Map<String, String> query,
+    Map<String, Object?>? body
+  })>[];
+  bool approved = false;
+
+  Map<String, Object?> get row => {
+        'id': 5,
+        'title': '移动审批单',
+        'status': approved ? 'approved' : 'pending',
+        'applicant_id': 7,
+        'current_approvers': approved ? <int>[] : [12],
+        'request_no': 'A005',
+        'business_type': 'purchase',
+        'records': const <Object>[],
+      };
+
+  @override
+  Future<Map<String, Object?>> workspaceRequest(String path,
+      {String method = 'GET',
+      Map<String, String> query = const {},
+      Map<String, Object?>? body,
+      required int expectedGeneration,
+      required String expectedBase,
+      String activeModId = ''}) async {
+    calls.add((path: path, method: method, query: query, body: body));
+    if (path == 'api/auth/session/validate') {
+      return {'success': true, 'local_user_id': 12};
+    }
+    if (path == 'api/mobile/v1/approval/requests') {
+      return {
+        'success': true,
+        'data': {
+          'items': [row],
+          'pagination': {'total': 1, 'page': 1, 'per_page': 50}
+        }
+      };
+    }
+    if (path == 'api/mobile/v1/approval/requests/5') {
+      return {'success': true, 'data': row};
+    }
+    if (path == 'api/mobile/v1/approval/requests/5/approve' && method == 'POST') {
+      approved = true;
+      return {'success': true, 'data': {'status': 'approved'}, 'message': '已通过'};
+    }
+    return {'success': false, 'message': '未预期的路径 $path'};
+  }
 }

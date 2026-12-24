@@ -33,30 +33,14 @@ abstract class _RepoBusinessBase extends _RepoServicesBase {
     return BusinessListPage.fromData(response.data, _businessItemsFromData(response.data));
   }
 
-  Future<List<BusinessListItem>> loadInventory() async {
-    final body = await _client.inventoryItems();
-    final data = _nestedDataMap(body);
-    final rows = _firstObjectList([
-      data['items'],
-      data['data'],
-      data['results'],
-    ]);
-    if (rows.isNotEmpty) {
-      return rows.map(BusinessListItem.fromJson).toList(growable: false);
+  Future<List<BusinessListItem>> loadInventory() async => (await loadInventoryPage()).items;
+
+  Future<BusinessListPage> loadInventoryPage({int page = 1}) async {
+    final response = await _client.inventoryItems(page: page);
+    if (!response.success) {
+      throw MobileRepositoryException(response.message.ifEmpty('库存加载失败'));
     }
-    final raw = data['items'] ?? data['data'];
-    if (raw is List) {
-      return raw
-          .map(
-            (item) => BusinessListItem(
-              id: item.toString(),
-              title: item.toString(),
-              subtitle: '',
-            ),
-          )
-          .toList(growable: false);
-    }
-    return const <BusinessListItem>[];
+    return BusinessListPage.fromData(response.data, _businessItemsFromData(response.data));
   }
 
   Future<List<BusinessListItem>> loadBridgeRequests({

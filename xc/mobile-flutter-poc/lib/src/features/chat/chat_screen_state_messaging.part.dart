@@ -464,6 +464,8 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               ? ChatDeliveryStatus.queued
               : (pending || (resumeOnly && offline))
                   ? ChatDeliveryStatus.pending : ChatDeliveryStatus.failed,
+          terminalFailure: error is MobileApiException &&
+              error.errorCode == 'CHAT_RECEIPT_TERMINAL',
         );
         _activeRelayProgress = null;
       });

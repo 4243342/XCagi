@@ -931,14 +931,14 @@ registered = Counter(
     for method in route.methods or ()
 )
 assert registered == Counter(operations.keys()), registered - Counter(operations.keys())
-assert len(operations) == len(set(operations.values())) == 128
+assert len(operations) == len(set(operations.values())) == 133
 assert set(paths["/api/mobile/v1/conversations/states"]) == {"get"}
 assert set(paths["/api/mobile/v1/notifications/inbox"]) == {"get"}
 assert set(paths["/api/mobile/v1/notifications/{notification_id}/read"]) == {"post"}
 assert set(paths["/api/mobile/v1/notifications/pending/ack-required"]) == {"get"}
 assert set(paths["/api/mobile/v1/notifications/{notification_id}/delivered"]) == {"post"}
 workspace = {path: set(methods) for path, methods in paths.items() if "/workspace/" in path}
-assert sum(len(methods) for methods in workspace.values()) == 18
+assert sum(len(methods) for methods in workspace.values()) == 19
 assert workspace["/api/mobile/v1/workspace/shipment/shipment-records/record"] == {"post", "patch", "delete"}
 assert workspace["/api/mobile/v1/workspace/agent/runs/{run_id}/continue"] == {"post"}
 assert mobile_api_extensions.get_mobile_user is mobile_api.get_mobile_user

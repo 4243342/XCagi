@@ -65,10 +65,26 @@ class _NativeOrdersScreenState extends State<NativeOrdersScreen> {
       _error = null;
     });
     try {
+      final isMod = widget.apiBase.startsWith('api/mod/');
       final result = await _session.request(
-          '${widget.apiBase}/orders${query.isEmpty ? '' : '/search'}',
-          query: query.isEmpty ? {'limit': '200'} : {'q': query});
-      final rows = _records(result);
+          isMod
+              ? '${widget.apiBase}/orders${query.isEmpty ? '' : '/search'}'
+              : 'api/mobile/v1/workspace/shipment/shipment-records/records',
+          query: isMod
+              ? (query.isEmpty ? {'limit': '200'} : {'q': query})
+              : {'per_page': '100'});
+      final records = _records(result);
+      final keyword = query.toLowerCase();
+      final rows = !isMod && keyword.isNotEmpty
+          ? records
+              .where((row) => [
+                    row['order_number'],
+                    row['customer_name'],
+                    row['purchase_unit'],
+                    row['unit_name'],
+                  ].any((v) => '$v'.toLowerCase().contains(keyword)))
+              .toList()
+          : records;
       if (mounted && _session.active && ticket == _ticket) {
         setState(() {
           _rows = rows;
@@ -111,11 +127,15 @@ class _NativeOrdersScreenState extends State<NativeOrdersScreen> {
       _busy = true;
     });
     try {
+      final isMod = widget.apiBase.startsWith('api/mod/');
       await _session.request(
-          id == null
-              ? '${widget.apiBase}/orders/clear-all'
-              : '${widget.apiBase}/shipment/orders/$id',
-          method: 'DELETE');
+          !isMod
+              ? 'api/mobile/v1/workspace/shipment/shipment-records/record'
+              : (id == null
+                  ? '${widget.apiBase}/orders/clear-all'
+                  : '${widget.apiBase}/shipment/orders/$id'),
+          method: 'DELETE',
+          body: !isMod ? {'id': id} : null);
       if (mounted && _session.active) await _load();
     } catch (error) {
       if (mounted && _session.active) {
@@ -172,7 +192,9 @@ class _NativeOrdersScreenState extends State<NativeOrdersScreen> {
               actions: [
                 PopupMenuButton<String>(
                   tooltip: '订单操作',
-                  enabled: _editable && _rows.isNotEmpty,
+                  enabled: _editable &&
+                      _rows.isNotEmpty &&
+                      widget.apiBase.startsWith('api/mod/'),
                   onSelected: (_) => _delete(),
                   itemBuilder: (_) => const [
                     PopupMenuItem(

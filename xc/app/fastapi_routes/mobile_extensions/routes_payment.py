@@ -111,7 +111,7 @@ class PaymentRoutes:
 
         self._mobile_checkout_sign_body = _mobile_checkout_sign_body
 
-        @router.get("/payment/plans", response_model=dict[str, Any])
+        @router.get("/payment/plans")
         async def mobile_payment_plans(
             request: Request, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
@@ -149,7 +149,7 @@ class PaymentRoutes:
 
         self.mobile_payment_plans = mobile_payment_plans
 
-        @router.post("/payment/checkout", response_model=dict[str, Any])
+        @router.post("/payment/checkout")
         async def mobile_payment_checkout(
             request: Request, body: dict[str, Any], user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
@@ -213,7 +213,7 @@ class PaymentRoutes:
 
         self.mobile_payment_checkout = mobile_payment_checkout
 
-        @router.get("/payment/query/{out_trade_no}", response_model=dict[str, Any])
+        @router.get("/payment/query/{out_trade_no}")
         async def mobile_payment_query(
             request: Request, out_trade_no: str, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:

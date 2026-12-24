@@ -584,7 +584,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           builder: (_) => NativeApprovalWorkspace(
                 repository: _repository,
                 apiBase: approval?[1] == null
-                    ? 'api/approval'
+                    ? 'api/mobile/v1/approval'
                     : 'api/mod/${approval![1]}',
                 initialTab: approval?[2] == 'flow-management' ? 2 : 0,
               )));

@@ -1,5 +1,22 @@
 part of 'mobile_api.dart';
 
+Map<String, Object?> _decodeStreamErrorBody(String text) {
+  if (text.trim().isEmpty) return <String, Object?>{};
+  try {
+    return _asObjectMap(jsonDecode(text));
+  } on FormatException {
+    return <String, Object?>{};
+  }
+}
+
+class _MobileChatStreamError extends MobileApiException {
+  const _MobileChatStreamError({
+    required super.message,
+    required super.body,
+    super.errorCode,
+  }) : super(statusCode: 422);
+}
+
 class MobileChatAttachment {
   const MobileChatAttachment(
       {required this.uploadId,
@@ -231,93 +248,109 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     bool allowTypedLegacyFrames = false,
     void Function(String token)? onToken,
   }) async {
-    final request = await _open(
-      'POST',
-      path,
-      baseUrl: base,
-    );
-    await _requireStreamScope(generation, base, request: request);
-    request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-    if (userId > 0) {
-      request.headers.set('X-User-ID', '$userId');
-    }
     final bytes = utf8.encode(jsonEncode(body));
-    request.contentLength = bytes.length;
-    try {
-      request.add(bytes);
-      final response = await request.close().timeout(_config.timeout);
-      await _requireStreamScope(generation, base);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        final text = await utf8.decodeStream(response).timeout(_config.timeout);
-        final body = _asObjectMap(text.trim().isEmpty ? null : jsonDecode(text));
-        throw MobileApiException(
-          statusCode: response.statusCode,
-          message: body['message']?.toString() ??
-              body['error']?.toString() ??
-              'HTTP ${response.statusCode}',
-          body: body,
-        );
+    MobileApiException? httpFailure;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final request = await _open('POST', path, baseUrl: base);
+      await _requireStreamScope(generation, base, request: request);
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      if (userId > 0) {
+        request.headers.set('X-User-ID', '$userId');
       }
-
-      final buffer = StringBuffer();
-      await for (final line
-          in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
+      request.contentLength = bytes.length;
+      try {
+        request.add(bytes);
+        final response = await request.close().timeout(_config.timeout);
         await _requireStreamScope(generation, base);
-        final trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        final payload = trimmed.substring('data:'.length).trim();
-        if (payload.isEmpty || payload == '[DONE]') continue;
+        final status = response.statusCode;
+        if (status < 200 || status >= 300) {
+          final text = await utf8.decodeStream(response).timeout(_config.timeout);
+          final errBody = _decodeStreamErrorBody(text);
+          final failure = MobileApiException(
+            statusCode: status,
+            message: _errorMessageFromBody(errBody, status),
+            body: errBody,
+            errorCode: _errorCodeFromBody(errBody),
+          );
+          if (attempt == 0 && _isRetryableAuthError(failure)) {
+            if (await _refreshFhdAccessToken()) {
+              await _requireStreamScope(generation, base);
+              continue;
+            }
+          }
+          throw failure;
+        }
 
-        final json = _asObjectMap(jsonDecode(payload));
-        final eventType = json['type']?.toString() ?? '';
-        switch (eventType) {
-          case 'token':
-            final token = json['text']?.toString() ?? '';
-            if (token.isNotEmpty) {
-              buffer.write(token);
-              onToken?.call(token);
-            }
-            break;
-          case 'done':
-            final result = json['result'];
-            final finalText = chatReceiptText(result, turnId, buffer.toString());
-            return finalText.ifEmpty(emptyReply);
-          case 'error':
-            throw MobileApiException(
-              statusCode: response.statusCode,
-              message: json['message']?.toString() ?? streamError,
-              body: json,
-            );
-          default:
-            // Ordinary chat historically ignores typed control/progress frames.
-            // Employee adapters also accept older text/done envelope variants.
-            if (eventType.isNotEmpty && !allowTypedLegacyFrames) break;
-            final error = json['error']?.toString() ?? '';
-            if (error.isNotEmpty) {
-              throw MobileApiException(
-                statusCode: response.statusCode,
-                message: error,
+        final buffer = StringBuffer();
+        await for (final line
+            in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
+          await _requireStreamScope(generation, base);
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          final payload = trimmed.substring('data:'.length).trim();
+          if (payload.isEmpty || payload == '[DONE]') continue;
+
+          final json = _asObjectMap(jsonDecode(payload));
+          final eventType = json['type']?.toString() ?? '';
+          switch (eventType) {
+            case 'token':
+              final token = json['text']?.toString() ?? '';
+              if (token.isNotEmpty) {
+                buffer.write(token);
+                onToken?.call(token);
+              }
+              break;
+            case 'done':
+              final result = json['result'];
+              final finalText = chatReceiptText(result, turnId, buffer.toString());
+              return finalText.ifEmpty(emptyReply);
+            case 'error':
+              throw _MobileChatStreamError(
+                message: _errorMessageFromBody(json, 200).ifEmpty(streamError),
                 body: json,
+                errorCode: _errorCodeFromBody(json),
               );
-            }
-            final token = json['text']?.toString() ?? '';
-            if (token.isNotEmpty) {
-              buffer.write(token);
-              onToken?.call(token);
-            }
-            if (json['done'] == true) {
-              return chatReceiptText(json, turnId, buffer.toString()).ifEmpty(emptyReply);
-            }
+            default:
+              // Ordinary chat historically ignores typed control/progress frames.
+              // Employee adapters also accept older text/done envelope variants.
+              if (eventType.isNotEmpty && !allowTypedLegacyFrames) break;
+              final error = json['error']?.toString() ?? '';
+              if (error.isNotEmpty) {
+                throw _MobileChatStreamError(
+                  message: error,
+                  body: json,
+                  errorCode: _errorCodeFromBody(json),
+                );
+              }
+              final token = json['text']?.toString() ?? '';
+              if (token.isNotEmpty) {
+                buffer.write(token);
+                onToken?.call(token);
+              }
+              if (json['done'] == true) {
+                return chatReceiptText(json, turnId, buffer.toString()).ifEmpty(emptyReply);
+              }
+          }
+        }
+      } catch (error) {
+        request.abort();
+        await _requireStreamScope(generation, base);
+        if (error is _MobileChatStreamError) rethrow;
+        if (error is MobileApiException) {
+          if (error.statusCode >= 400 && error.statusCode < 500) rethrow;
+          httpFailure = error;
         }
       }
-    } catch (error) {
-      await _requireStreamScope(generation, base);
-      if (error is MobileApiException &&
-          error.statusCode >= 400 && error.statusCode < 500) {
-        rethrow;
-      }
+      break;
     }
-    return _readChatTurn(conversationId, turnId, generation, base);
+    try {
+      return await _readChatTurn(conversationId, turnId, generation, base);
+    } on MobileApiException catch (receiptError) {
+      if (httpFailure != null && receiptError.errorCode == 'CHAT_RECEIPT_PENDING') {
+        throw httpFailure;
+      }
+      rethrow;
+    }
   }
 
   Future<String> _readChatTurn(String conversationId, String turnId,
@@ -325,6 +358,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     final scopeBase = connectionBase ?? base;
     await _requireStreamScope(generation, scopeBase);
     Map<String, Object?> receipt = {};
+    Map<String, Object?>? persisted;
     if (conversationId.isNotEmpty) {
       try {
         final history = await _sendJsonRequest(method: 'GET',
@@ -342,12 +376,31 @@ abstract class _ApiChatBase extends _ApiWorkBase {
                 (candidate['receipt_kind'] == 'turn' && candidate['durable'] == true))) {
           receipt = candidate;
         }
+        if (tool == null) persisted = _persistedTurnAssistant(history, turnId);
       } catch (error) {
         await _requireStreamScope(generation, scopeBase);
         if (error is MobileApiException && [401, 403].contains(error.statusCode)) {
           rethrow;
         }
       }
+    }
+    if (persisted != null) {
+      final text = (persisted['text'] ?? '').toString().trim();
+      final summary = persisted['summary'] is Map
+          ? Map<String, Object?>.from(persisted['summary'] as Map)
+          : const <String, Object?>{};
+      if (summary['success'] == false ||
+          const ['failed', 'cancelled', 'rejected', 'interrupted'].contains(
+            (summary['execution_state'] ?? summary['status'] ?? '').toString(),
+          )) {
+        throw MobileApiException(
+          statusCode: 409,
+          errorCode: 'CHAT_RECEIPT_TERMINAL',
+          message: text.ifEmpty('原任务未完成。'),
+          body: {'turn_id': turnId, 'success': false},
+        );
+      }
+      if (text.isNotEmpty) return text;
     }
     final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
     return chatReceiptText({...receipt, 'execution_state': state}, turnId,
@@ -472,9 +525,6 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     final path = XcagiMobileEndpoints.superEmployeeStream(tool);
     final effectiveBaseUrl =
         baseUrl.trim().isEmpty ? sessionBase : baseUrl.trim();
-    final request = await _open('POST', path, baseUrl: effectiveBaseUrl);
-    await _requireStreamScope(generation, sessionBase, request: request);
-    request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
     final bytes = utf8.encode(
       jsonEncode({
         'body': body,
@@ -486,89 +536,102 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           }},
       }),
     );
-    request.contentLength = bytes.length;
     var observedRunId = '';
     var observing = false;
     final buffer = StringBuffer();
-    try {
-      request.add(bytes);
-
-      final response = await request.close().timeout(_config.timeout);
-      await _requireStreamScope(generation, sessionBase);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        final text = await utf8.decodeStream(response).timeout(_config.timeout);
-        final errBody = _asObjectMap(
-          text.trim().isEmpty ? null : jsonDecode(text),
-        );
-        throw MobileApiException(
-          statusCode: response.statusCode,
-          message: errBody['message']?.toString() ??
-              errBody['error']?.toString() ??
-              'HTTP ${response.statusCode}',
-          body: errBody,
-          errorCode: _errorCodeFromBody(errBody),
-        );
-      }
-
-      await for (final line
-          in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
+    MobileApiException? httpFailure;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final request = await _open('POST', path, baseUrl: effectiveBaseUrl);
+      await _requireStreamScope(generation, sessionBase, request: request);
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      request.contentLength = bytes.length;
+      try {
+        request.add(bytes);
+        final response = await request.close().timeout(_config.timeout);
         await _requireStreamScope(generation, sessionBase);
-        if (isCancelled != null && isCancelled()) {
-          throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
-              message: '已停止接收回复，请核对原任务状态。',
-              body: {'turn_id': idempotencyKey, 'execution_state': 'unknown', 'requires_reconciliation': true});
+        final status = response.statusCode;
+        if (status < 200 || status >= 300) {
+          final text = await utf8.decodeStream(response).timeout(_config.timeout);
+          final errBody = _decodeStreamErrorBody(text);
+          final failure = MobileApiException(
+            statusCode: status,
+            message: _errorMessageFromBody(errBody, status),
+            body: errBody,
+            errorCode: _errorCodeFromBody(errBody),
+          );
+          if (attempt == 0 && !observing && observedRunId.isEmpty &&
+              _isRetryableAuthError(failure)) {
+            if (await _refreshFhdAccessToken()) {
+              await _requireStreamScope(generation, sessionBase);
+              continue;
+            }
+          }
+          throw failure;
         }
-        final trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        final payload = trimmed.substring('data:'.length).trim();
-        if (payload.isEmpty || payload == '[DONE]') continue;
 
-        final json = _asObjectMap(jsonDecode(payload));
-        final eventType = json['type']?.toString() ?? '';
-        switch (eventType) {
-          case 'token':
-            final token = json['text']?.toString() ?? '';
-            if (token.isNotEmpty) {
-              buffer.write(token);
-              onToken?.call(token);
-            }
-            break;
-          case 'status':
-            observedRunId = json['run_id']?.toString() ?? observedRunId;
-            final status = json['text']?.toString() ?? '';
-            if (status.isNotEmpty) {
-              onStatus?.call(status);
-            }
-            break;
-          case 'done':
-            final result = _asObjectMap(json['result']);
-            observedRunId = (result['run_id'] ?? result['agent_run_id'])?.toString() ?? observedRunId;
-            if (observedRunId.isNotEmpty && const {
-              'queued', 'running', 'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_auth',
-            }.contains(result['execution_state']?.toString())) {
-              observing = true;
-              return await _observeSuperEmployeeRun(tool, observedRunId,
-                  conversationId: conversationId, turnId: idempotencyKey,
-                  generation: generation, sessionBase: sessionBase, baseUrl: effectiveBaseUrl,
-                  onToken: onToken, onStatus: onStatus, isCancelled: isCancelled);
-            }
-            final finalText = chatReceiptText(result, idempotencyKey, buffer.toString());
-            return finalText.ifEmpty('（无回复）');
-          case 'error':
-            throw MobileApiException(
-              statusCode: response.statusCode,
-              message: json['message']?.toString() ?? 'stream error',
-              body: json,
-            );
+        await for (final line
+            in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
+          await _requireStreamScope(generation, sessionBase);
+          if (isCancelled != null && isCancelled()) {
+            throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
+                message: '已停止接收回复，请核对原任务状态。',
+                body: {'turn_id': idempotencyKey, 'execution_state': 'unknown', 'requires_reconciliation': true});
+          }
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          final payload = trimmed.substring('data:'.length).trim();
+          if (payload.isEmpty || payload == '[DONE]') continue;
+
+          final json = _asObjectMap(jsonDecode(payload));
+          final eventType = json['type']?.toString() ?? '';
+          switch (eventType) {
+            case 'token':
+              final token = json['text']?.toString() ?? '';
+              if (token.isNotEmpty) {
+                buffer.write(token);
+                onToken?.call(token);
+              }
+              break;
+            case 'status':
+              observedRunId = json['run_id']?.toString() ?? observedRunId;
+              final status = json['text']?.toString() ?? '';
+              if (status.isNotEmpty) {
+                onStatus?.call(status);
+              }
+              break;
+            case 'done':
+              final result = _asObjectMap(json['result']);
+              observedRunId = (result['run_id'] ?? result['agent_run_id'])?.toString() ?? observedRunId;
+              if (observedRunId.isNotEmpty && const {
+                'queued', 'running', 'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_auth',
+              }.contains(result['execution_state']?.toString())) {
+                observing = true;
+                return await _observeSuperEmployeeRun(tool, observedRunId,
+                    conversationId: conversationId, turnId: idempotencyKey,
+                    generation: generation, sessionBase: sessionBase, baseUrl: effectiveBaseUrl,
+                    onToken: onToken, onStatus: onStatus, isCancelled: isCancelled);
+              }
+              final finalText = chatReceiptText(result, idempotencyKey, buffer.toString());
+              return finalText.ifEmpty('（无回复）');
+            case 'error':
+              throw _MobileChatStreamError(
+                message: _errorMessageFromBody(json, 200).ifEmpty('stream error'),
+                body: json,
+                errorCode: _errorCodeFromBody(json),
+              );
+          }
+        }
+      } catch (error) {
+        request.abort();
+        await _requireStreamScope(generation, sessionBase);
+        if (error is _MobileChatStreamError) rethrow;
+        if (observing) rethrow;
+        if (error is MobileApiException) {
+          if (error.statusCode >= 400 && error.statusCode < 500) rethrow;
+          httpFailure = error;
         }
       }
-    } catch (error) {
-      await _requireStreamScope(generation, sessionBase);
-      if (observing) rethrow;
-      if (error is MobileApiException &&
-          error.statusCode >= 400 && error.statusCode < 500) {
-        rethrow;
-      }
+      break;
     }
     if (observedRunId.isNotEmpty) {
       return _observeSuperEmployeeRun(tool, observedRunId,
@@ -576,10 +639,18 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           generation: generation, sessionBase: sessionBase, baseUrl: effectiveBaseUrl,
           onToken: onToken, onStatus: onStatus, isCancelled: isCancelled);
     }
-    if (conversationId.isNotEmpty && idempotencyKey.isNotEmpty) {
-      return _readChatTurn(conversationId, idempotencyKey, generation, effectiveBaseUrl,
-          connectionBase: sessionBase, tool: tool);
+    try {
+      if (conversationId.isNotEmpty && idempotencyKey.isNotEmpty) {
+        return await _readChatTurn(conversationId, idempotencyKey, generation, effectiveBaseUrl,
+            connectionBase: sessionBase, tool: tool);
+      }
+    } on MobileApiException catch (receiptError) {
+      if (httpFailure != null && receiptError.errorCode == 'CHAT_RECEIPT_PENDING') {
+        throw httpFailure;
+      }
+      rethrow;
     }
+    if (httpFailure != null) throw httpFailure;
     throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
         message: '原任务回执待核对，请在任务工作区查看；未重新派发。',
         body: {'turn_id': idempotencyKey, 'execution_state': 'unknown', 'requires_reconciliation': true});
@@ -748,4 +819,44 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           statusCode: 409, message: '账号或服务端已切换，请重新发送', body: {});
     }
   }
+}
+
+Map<String, Object?>? _persistedTurnAssistant(
+    Map<String, Object?> history, String turnId) {
+  if (turnId.isEmpty) return null;
+  final data = _asObjectMap(history['data']);
+  final rawList = history['messages'] is List
+      ? history['messages'] as List
+      : (data['messages'] is List ? data['messages'] as List : null);
+  if (rawList == null) return null;
+  for (final item in rawList.reversed) {
+    final row = _asObjectMap(item);
+    if (row['role']?.toString() != 'assistant') continue;
+    var meta = const <String, Object?>{};
+    final metaRaw = row['metadata'];
+    try {
+      if (metaRaw is Map) {
+        meta = Map<String, Object?>.from(metaRaw);
+      } else if (metaRaw is String && metaRaw.trim().isNotEmpty) {
+        meta = Map<String, Object?>.from(jsonDecode(metaRaw) as Map);
+      }
+    } catch (_) {
+      meta = const <String, Object?>{};
+    }
+    final summary = meta['summary'] is Map
+        ? Map<String, Object?>.from(meta['summary'] as Map)
+        : <String, Object?>{};
+    final rowTurn = (row['turn_id'] ??
+            summary['turn_id'] ??
+            _asObjectMap(meta['business_harness'])['turn_id'] ??
+            meta['idempotency_key'] ??
+            '')
+        .toString()
+        .trim();
+    if (rowTurn != turnId) continue;
+    final text = (row['content'] ?? row['text'] ?? row['reply'] ?? '').toString().trim();
+    if (text.isEmpty) continue;
+    return {'text': text, 'summary': summary};
+  }
+  return null;
 }

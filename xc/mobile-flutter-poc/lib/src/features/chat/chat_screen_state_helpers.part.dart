@@ -146,6 +146,11 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
     unawaited(_flyerChatController.setMessages(messages));
   }
 
+  /// 同一消息内容/状态变化后使用新的列表项 id：flutter_chat_ui 2.12 对同 id 改内容会走
+  /// remove+insert 同一 ValueKey，在 SliverAnimatedList 中引发重复键生命周期断言（已复现）。
+  static String _flyerItemId(ChatMessage message) =>
+      '${message.id}#${message.status.index}#${message.terminalFailure ? 1 : 0}#${message.body.hashCode}';
+
   /// 没有缓存时间戳的消息（本地新建/测试注入）首次渲染时固定 createdAt，
   /// 避免每次同步都换时间导致 flutter_chat_ui 的动画列表重排断言。
   Message _toFlyerMessage(ChatMessage message) {
@@ -155,7 +160,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
             .putIfAbsent(message.id, DateTime.now)
             .millisecondsSinceEpoch;
     return TextMessage(
-      id: message.id,
+      id: _flyerItemId(message),
       authorId:
           message.role == ChatRole.user ? _flyerMeId : widget.conversation.id,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdMs),
@@ -229,6 +234,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
     String messageId, {
     required String body,
     ChatDeliveryStatus? status,
+    bool? terminalFailure,
   }) {
     final index = _messages.indexWhere((message) => message.id == messageId);
     if (index < 0) return;
@@ -246,6 +252,9 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
       quote: current.quote,
       cacheTimestampMs: current.cacheTimestampMs,
       turnId: current.turnId,
+      terminalFailure: status != null && status != ChatDeliveryStatus.failed
+          ? false
+          : (terminalFailure ?? current.terminalFailure),
     );
     _syncFlyerChat();
   }

@@ -140,6 +140,7 @@ class ChatMessage {
     this.quote,
     this.cacheTimestampMs = 0,
     this.turnId = '',
+    this.terminalFailure = false,
   });
 
   final String id;
@@ -154,6 +155,7 @@ class ChatMessage {
   final String? quote;
   final int cacheTimestampMs;
   final String turnId;
+  final bool terminalFailure;
 }
 
 class AiGroupMember {

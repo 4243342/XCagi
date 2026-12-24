@@ -24,7 +24,11 @@ def _request_path(request: Request) -> str:
     path = request.url.path.rstrip("/") or "/"
     # Explicit native aliases keep the same tenant/RBAC policy as the original
     # shipment routes; no other mobile path is treated as a business store.
-    for suffix in ("/shipment/shipment-records/record", "/shipment/shipment-records/export"):
+    for suffix in (
+        "/shipment/shipment-records/record",
+        "/shipment/shipment-records/records",
+        "/shipment/shipment-records/export",
+    ):
         if path == "/api/mobile/v1/workspace" + suffix:
             return "/api" + suffix
     return path

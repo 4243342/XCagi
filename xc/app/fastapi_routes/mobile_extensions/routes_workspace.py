@@ -108,6 +108,7 @@ class WorkspaceRoutes:
 
         shipment_paths = {
             "/api/shipment/shipment-records/record",
+            "/api/shipment/shipment-records/records",
             "/api/shipment/shipment-records/export",
         }
         for route in shipment_router.routes:
@@ -210,7 +211,7 @@ class WorkspaceRoutes:
 
         self.mobile_platform_shell = mobile_platform_shell
 
-        @router.get("/onboarding/industries", response_model=dict[str, Any])
+        @router.get("/onboarding/industries")
         async def mobile_onboarding_industries(
             request: Request, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
@@ -229,7 +230,7 @@ class WorkspaceRoutes:
 
         self.mobile_onboarding_industries = mobile_onboarding_industries
 
-        @router.get("/onboarding/industry-baseline", response_model=dict[str, Any])
+        @router.get("/onboarding/industry-baseline")
         async def mobile_industry_baseline(
             request: Request,
             industry_id: str = Query(default="通用"),
@@ -250,7 +251,7 @@ class WorkspaceRoutes:
 
         self.mobile_industry_baseline = mobile_industry_baseline
 
-        @router.post("/onboarding/select-industry", response_model=dict[str, Any])
+        @router.post("/onboarding/select-industry")
         async def mobile_select_onboarding_industry(
             body: dict[str, Any], request: Request, user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
@@ -305,7 +306,7 @@ class WorkspaceRoutes:
 
         self.mobile_select_onboarding_industry = mobile_select_onboarding_industry
 
-        @router.post("/mod-store/install-host-foundation", response_model=dict[str, Any])
+        @router.post("/mod-store/install-host-foundation")
         async def mobile_install_host_foundation(
             edition: str | None = Query(default=None),
             user: MobilePrincipal | None = Depends(get_user),
@@ -332,7 +333,7 @@ class WorkspaceRoutes:
 
         self.mobile_install_host_foundation = mobile_install_host_foundation
 
-        @router.post("/mod-store/install-industry-seed", response_model=dict[str, Any])
+        @router.post("/mod-store/install-industry-seed")
         async def mobile_install_industry_seed(
             body: dict[str, Any], user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
@@ -367,7 +368,7 @@ class WorkspaceRoutes:
 
         self.mobile_install_industry_seed = mobile_install_industry_seed
 
-        @router.post("/mod-store/install", response_model=dict[str, Any])
+        @router.post("/mod-store/install")
         async def mobile_install_mod(
             body: dict[str, Any], user: MobilePrincipal | None = Depends(get_user)
         ) -> object:
@@ -401,7 +402,7 @@ class WorkspaceRoutes:
 
         self.mobile_install_mod = mobile_install_mod
 
-        @router.post("/mod-store/install-customer-delivery-seed", response_model=dict[str, Any])
+        @router.post("/mod-store/install-customer-delivery-seed")
         async def mobile_install_customer_delivery_seed(
             request: Request, body: dict[str, Any], user: MobilePrincipal | None = Depends(get_user)
         ) -> object:

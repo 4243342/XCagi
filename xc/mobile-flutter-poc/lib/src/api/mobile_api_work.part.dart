@@ -103,8 +103,15 @@ abstract class _ApiWorkBase extends _ApiPairingBase {
     return MobileEnvelope.fromJson(json, _asObjectMap);
   }
 
-  Future<Map<String, Object?>> inventoryItems() {
-    return getJson(XcagiMobileEndpoints.inventoryItems);
+  Future<MobileEnvelope<Map<String, Object?>>> inventoryItems({
+    int page = 1,
+    int perPage = 20,
+  }) async {
+    final json = await getJson(
+      XcagiMobileEndpoints.inventoryItems,
+      query: {'page': '$page', 'per_page': '$perPage'},
+    );
+    return MobileEnvelope.fromJson(json, _asObjectMap);
   }
 
   /// Native workbench requests retain the page's account and connection.

@@ -59,6 +59,7 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
   bool _selecting = false;
   bool get _products => widget.resource == 'products';
   bool get _shipments => widget.resource == 'shipment-records';
+  bool get _isMod => widget.apiBase.startsWith('api/mod/');
   String get _endpoint =>
       '${widget.apiBase}/${_shipments ? 'shipment/shipment-records' : widget.resource}';
   List<_Field> get _defaultFields => _products
@@ -167,6 +168,7 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
       });
 
   Future<void> _loadUnits() async {
+    if (_shipments && !_isMod) return;
     try {
       final response = await _session.request(
           '${widget.apiBase}/${_products ? 'products/units' : 'shipment/shipment-records/units'}');
@@ -221,12 +223,15 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
       if (!append) _selected.clear();
     });
     try {
-      if (_shipments && _unit.isEmpty) {
+      if (_shipments && _isMod && _unit.isEmpty) {
         setState(_resetResults);
         return;
       }
+      final listPath = _shipments && !_isMod
+          ? 'api/mobile/v1/workspace/shipment/shipment-records/records'
+          : '$_endpoint/${_shipments ? 'records' : 'list'}';
       final response = await _session
-          .request('$_endpoint/${_shipments ? 'records' : 'list'}', query: {
+          .request(listPath, query: {
         'page': '$page',
         'per_page': '30',
         if (_keyword.isNotEmpty) 'keyword': _keyword,
@@ -249,6 +254,12 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
         _total = total;
         _more = !_shipments &&
             (total == null ? rows.length == 30 : _rows.length < total);
+        if (_shipments && !_isMod) {
+          _units = {
+            for (final row in _rows)
+              '${row['unit_name'] ?? row['purchase_unit'] ?? ''}'.trim(),
+          }.toList()..remove('');
+        }
       });
     } catch (error) {
       if (mounted && _session.active && ticket == _ticket) {
@@ -421,7 +432,7 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
     final count =
         _shipments || _total == null ? '显示 $visibleCount 条' : '共 $_total 条';
     final noMatch = _keyword.isNotEmpty || (_shipments && _status != 'all');
-    final empty = _shipments && _unit.isEmpty
+    final empty = _shipments && _unit.isEmpty && _isMod
         ? '请先选择购买单位'
         : noMatch
             ? '没有符合筛选条件的记录'
@@ -473,7 +484,7 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
                   ),
                 ),
               ),
-              if (_shipments && _unit.isNotEmpty) ...[
+              if (_shipments && (!_isMod || _unit.isNotEmpty)) ...[
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -504,7 +515,7 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
           spacing: 12,
           runSpacing: 8,
           children: [
-            if (!_shipments || _unit.isNotEmpty)
+            if (!_shipments || _unit.isNotEmpty || !_isMod)
               Semantics(
                 liveRegion: true,
                 child: Text(
@@ -612,7 +623,7 @@ class _NativeCatalogScreenState extends State<NativeCatalogScreen> {
         items: [
           DropdownMenuItem(
             value: '',
-            child: Text(_shipments ? '选择单位' : '全部单位'),
+            child: Text(_shipments && _isMod ? '选择单位' : '全部单位'),
           ),
           for (final unit in {if (_unit.isNotEmpty) _unit, ..._units})
             DropdownMenuItem(
