@@ -158,11 +158,16 @@ def test_office_artifact_suffix_verification(tmp_path, monkeypatch):
         "status"
     ] == "verified"
     assert run_case({"user_request": "生成对账说明"}, ".docx")["status"] == "verified"
+    assert run_case({"rows": [{"客户": "甲店", "金额": 100}]}, ".xlsx")["status"] == "verified"
+    assert run_case({"values": {"客户": "甲店"}}, ".xlsx")["status"] == "verified"
 
     for params, wrong_suffix in (
         ({"template_name": "客户欠款对账单模板", "output_format": "docx"}, ".xlsx"),
         ({"template_name": "26年生产单模板", "output_format": "xlsx"}, ".docx"),
         ({"user_request": "生成对账说明"}, ".xlsx"),
+        ({"user_request": "生成对账表", "rows": [{"客户": "甲店"}]}, ".docx"),
+        ({"user_request": "生成对账表", "values": {"客户": "甲店"}}, ".docx"),
+        ({"output_format": "xlsx", "user_request": "生成对账表"}, ".docx"),
     ):
         rep = run_case(params, wrong_suffix)
         assert rep["status"] == "failed" and rep["code"] == "result_artifact_invalid"

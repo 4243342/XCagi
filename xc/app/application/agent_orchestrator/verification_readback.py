@@ -204,7 +204,7 @@ def _files(
         elif templated:
             suffix = ""
         else:
-            suffix = ".docx"
+            suffix = ".xlsx" if (step.params.get("rows") or step.params.get("values")) else ".docx"
     checks = []
     for artifact in artifacts:
         permitted_types = {"file", "office_document"} if office else {"file"}
