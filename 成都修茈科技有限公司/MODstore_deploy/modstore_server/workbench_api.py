@@ -644,18 +644,12 @@ async def employee_ai_draft_job(job_id: str, user: User = Depends(_get_current_u
 
 
 @router.get("/employee-ai/draft/history", summary="AI 员工生成历史列表")
-async def employee_ai_draft_history(
-    limit: int = 30, user: User = Depends(_get_current_user)
-):
-    return await employee_drafts.employee_ai_draft_history(
-        user, limit=limit, ports=_draft_ports()
-    )
+async def employee_ai_draft_history(limit: int = 30, user: User = Depends(_get_current_user)):
+    return await employee_drafts.employee_ai_draft_history(user, limit=limit, ports=_draft_ports())
 
 
 @router.get("/employee-ai/draft/history/{history_id}", summary="AI 员工生成历史详情")
-async def employee_ai_draft_history_item(
-    history_id: str, user: User = Depends(_get_current_user)
-):
+async def employee_ai_draft_history_item(history_id: str, user: User = Depends(_get_current_user)):
     return await employee_drafts.employee_ai_draft_history_item(
         history_id, user, ports=_draft_ports()
     )
@@ -688,9 +682,7 @@ async def employee_bench_report(
     employee_id: str = "",
     user: User = Depends(_get_current_user),
 ):
-    return await employee_commands.employee_bench_report(
-        employee_id, user, ports=_command_ports()
-    )
+    return await employee_commands.employee_bench_report(employee_id, user, ports=_command_ports())
 
 
 @router.post("/employee-bench-optimize", summary="按六维评测问题让 AI 优化员工工作说明")
@@ -704,7 +696,9 @@ async def employee_bench_optimize(
     )
 
 
-@router.post("/employee-bench-auto-fix", summary="一键优化中的一轮模型修复（只改配置与说明，不改分数）")
+@router.post(
+    "/employee-bench-auto-fix", summary="一键优化中的一轮模型修复（只改配置与说明，不改分数）"
+)
 async def employee_bench_auto_fix(
     body: EmployeeBenchAutoFixBody,
     user: User = Depends(_get_current_user),

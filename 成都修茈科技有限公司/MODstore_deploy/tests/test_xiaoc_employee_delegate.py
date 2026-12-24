@@ -87,7 +87,13 @@ def delegate_env(tmp_path, monkeypatch):
             password_hash="fixture",
             is_admin=True,
         )
-        db.add_all([enterprise, ordinary, admin])
+        author = User(
+            id=999,
+            username="other-author",
+            email="author@example.test",
+            password_hash="fixture",
+        )
+        db.add_all([enterprise, ordinary, admin, author])
         db.flush()
         for pid, name, desc, public, price in [
             ("public-free", "免费员工", "公开免费的 AI 员工", True, 0),

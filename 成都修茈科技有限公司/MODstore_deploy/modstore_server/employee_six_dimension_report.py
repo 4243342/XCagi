@@ -111,9 +111,7 @@ def finalize_dimension_report(
     critical_failed_dims = [
         key for key in CRITICAL_DIMENSION_KEYS if dims[key]["score"] < PASS_CRITICAL_DIM
     ]
-    passed = (
-        overall >= PASS_OVERALL and not failed_dims and not critical_failed_dims
-    )
+    passed = overall >= PASS_OVERALL and not failed_dims and not critical_failed_dims
     critical_failed = bool(critical_failed_dims)
     for key in critical_failed_dims:
         grade = score_to_grade(dims[key]["score"], force_g=True)

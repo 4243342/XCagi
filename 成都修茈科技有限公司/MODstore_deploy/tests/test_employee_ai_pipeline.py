@@ -825,7 +825,14 @@ async def test_pipeline_stage1_failure_aborts():
 async def test_pipeline_skills_error_non_fatal():
     """Skills stage error should not abort the pipeline."""
     llm = StubLlmClient(
-        [INTENT_JSON, RANK_JSON_MATCH, "not-json-array", "still-not-json-array", V2_JSON, PRICING_JSON]
+        [
+            INTENT_JSON,
+            RANK_JSON_MATCH,
+            "not-json-array",
+            "still-not-json-array",
+            V2_JSON,
+            PRICING_JSON,
+        ]
     )
     events: list = []
 

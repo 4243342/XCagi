@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 def test_public_developer_page_links_to_existing_portal_and_describes_current_auth():
     root = Path(__file__).resolve().parents[1]
     page = (root.parent / "developer.html").read_text(encoding="utf-8")
-    routes = (root / "market/src/router/index.ts").read_text(encoding="utf-8")
+    routes = (root / "market/src/main.ts").read_text(encoding="utf-8")
 
     class Links(HTMLParser):
         def __init__(self):

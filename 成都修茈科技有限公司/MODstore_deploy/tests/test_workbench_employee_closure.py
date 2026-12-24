@@ -136,7 +136,9 @@ async def test_employee_bind_knowledge_persists_memories_when_embedding_unavaila
 
     res = await ec.employee_bind_knowledge(
         "emp-mem",
-        json.dumps([{"title": "退款转人工", "category": "规则", "content": "超过 500 元必须转人工"}]),
+        json.dumps(
+            [{"title": "退款转人工", "category": "规则", "content": "超过 500 元必须转人工"}]
+        ),
         [],
         SimpleNamespace(id=7, is_admin=False),
         ports=ports,
@@ -218,11 +220,15 @@ async def test_employee_bench_optimize_updates_manifest_prompt(tmp_path, monkeyp
     from modstore_server.services import llm as llm_services
 
     monkeypatch.setattr(llm_services, "resolve_platform_bench_llm", lambda: ("litellm", "m"))
+
     async def fake_dispatch(*_a, **_k):
         return {
             "ok": True,
             "content": json.dumps(
-                {"improved_prompt": "你是售后客服，输出必须包含处理步骤", "diff_explanation": "补充输出格式"}
+                {
+                    "improved_prompt": "你是售后客服，输出必须包含处理步骤",
+                    "diff_explanation": "补充输出格式",
+                }
             ),
         }
 
@@ -240,11 +246,15 @@ async def test_employee_bench_optimize_updates_manifest_prompt(tmp_path, monkeyp
 
 
 def test_extract_json_object_handles_fences_and_braces_in_text():
-    assert ec._extract_json_object('```json\n{"improved_prompt": "a}b {c", "diff_explanation": "d"}\n```') == {
+    assert ec._extract_json_object(
+        '```json\n{"improved_prompt": "a}b {c", "diff_explanation": "d"}\n```'
+    ) == {
         "improved_prompt": "a}b {c",
         "diff_explanation": "d",
     }
-    assert ec._extract_json_object('说明：{"improved_prompt":"新说明","diff_explanation":"x"}\n以上') == {
+    assert ec._extract_json_object(
+        '说明：{"improved_prompt":"新说明","diff_explanation":"x"}\n以上'
+    ) == {
         "improved_prompt": "新说明",
         "diff_explanation": "x",
     }
@@ -289,7 +299,11 @@ async def test_employee_bench_optimize_retries_on_truncated_output(tmp_path, mon
             return {"ok": True, "content": '{"improved_prompt":"未闭合', "finish_reason": "length"}
         return {
             "ok": True,
-            "content": "```json\n" + json.dumps({"improved_prompt": "新说明", "diff_explanation": "重写"}, ensure_ascii=False) + "\n```",
+            "content": "```json\n"
+            + json.dumps(
+                {"improved_prompt": "新说明", "diff_explanation": "重写"}, ensure_ascii=False
+            )
+            + "\n```",
             "finish_reason": "stop",
         }
 
@@ -449,7 +463,9 @@ async def test_bench_auto_fix_changes_config_without_touching_scores(tmp_path, m
                     "executability": {"score": 35, "label": "可执行性", "reasons": ["任务失败"]}
                 }
             },
-            "tasks_result": [{"level": 1, "ok": False, "task_desc": "q", "output_preview": "需要项目根目录"}],
+            "tasks_result": [
+                {"level": 1, "ok": False, "task_desc": "q", "output_preview": "需要项目根目录"}
+            ],
         },
     )
     bench_bytes_before = (pack / "bench_report.json").read_bytes()
@@ -513,8 +529,17 @@ async def test_sync_test_publishes_draft_before_running_bench(tmp_path, monkeypa
         library=lambda: lib,
         materialize=lambda *_a, **_k: True,
     )
-    monkeypatch.setattr(ec, "_load_registry_aligned_employee_manifest", lambda *_a: {"id": "emp-order", "name": "测试", "description": "描述"})
-    monkeypatch.setattr(ec, "_publish_pack", lambda *_a: order.append("publish") or {"pkg_id": "emp-order", "version": "1.0.1", "stored_filename": "a.xcemp"})
+    monkeypatch.setattr(
+        ec,
+        "_load_registry_aligned_employee_manifest",
+        lambda *_a: {"id": "emp-order", "name": "测试", "description": "描述"},
+    )
+    monkeypatch.setattr(
+        ec,
+        "_publish_pack",
+        lambda *_a: order.append("publish")
+        or {"pkg_id": "emp-order", "version": "1.0.1", "stored_filename": "a.xcemp"},
+    )
 
     from modstore_server import employee_bench as eb
     from modstore_server.services import llm as llm_services

@@ -782,9 +782,7 @@ async def _cognition_real(
             category = str(item.get("category") or "事实").strip()
             memory_lines.append(f"- [{category}] {title}：{content}")
         if memory_lines:
-            system_prompt = (
-                f"{system_prompt.rstrip()}\n\n【基础记忆】\n" + "\n".join(memory_lines)
-            )
+            system_prompt = f"{system_prompt.rstrip()}\n\n【基础记忆】\n" + "\n".join(memory_lines)
     messages = [{"role": "system", "content": system_prompt}]
     p_cfg = _facade()._get_section(config, "perception")
     vis_cfg = p_cfg.get("vision") if isinstance(p_cfg.get("vision"), dict) else {}

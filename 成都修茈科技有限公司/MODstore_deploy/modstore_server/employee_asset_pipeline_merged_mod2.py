@@ -129,9 +129,7 @@ def build_employee_pack_zip_from_dir(pack_id: str, pack_dir: _facade().Path) -> 
                 ".yml",
             }:
                 continue
-            info = _facade().zipfile.ZipInfo(
-                f"{pack_id}/{rel}", date_time=(1980, 1, 1, 0, 0, 0)
-            )
+            info = _facade().zipfile.ZipInfo(f"{pack_id}/{rel}", date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = _facade().zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             zf.writestr(info, path.read_bytes())

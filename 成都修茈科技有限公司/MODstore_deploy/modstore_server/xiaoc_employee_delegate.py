@@ -298,7 +298,8 @@ def _summarize_employee_result(result: Any) -> dict[str, Any]:
             "output_downloads": [],
             "message": "员工返回了无法识别的结果。",
         }
-    outputs = result.get("outputs") if isinstance(result.get("outputs"), list) else []
+    raw_outputs = result.get("outputs")
+    outputs: list[Any] = raw_outputs if isinstance(raw_outputs, list) else []
     texts: list[str] = []
     errors: list[str] = []
     for output in outputs:

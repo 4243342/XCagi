@@ -19,7 +19,27 @@ bootstrapEnterpriseShellDefaults()
 installStabilityClient()
 
 // 市场端仅额外挂载三个模块：AI 市场（宿主 ModStore）、AI 员工制作、模块制作
+// 游客可先浏览 AI 市场，购买/安装仍需登录，因此市场端口令 /mod-store 公开访问。
+hostRouter.addRoute({
+  path: '/mod-store',
+  name: 'mod-store',
+  component: () => import('@host/views/ModStore.vue'),
+  meta: { title: 'AI 市场', publicAccess: true },
+})
+// 市场端根路径进入 AI 市场，游客访问 /market/ 不再被登录守卫拦截。
+hostRouter.addRoute({
+  path: '/',
+  name: 'chat',
+  redirect: '/mod-store',
+  meta: { title: 'AI 市场', publicAccess: true },
+})
 hostRouter.addRoute({ path: '/ai-store', name: 'ai-store', redirect: '/mod-store' })
+hostRouter.addRoute({
+  path: '/dev',
+  name: 'developer-portal',
+  component: () => import('./views/developer/DeveloperPortalView.vue'),
+  meta: { title: '开发者中心' },
+})
 hostRouter.addRoute({
   path: '/workbench/employee',
   name: 'workbench-employee',

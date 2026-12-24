@@ -116,7 +116,8 @@ def _history_compact_events(events: list[Dict[str, Any]]) -> list[Dict[str, Any]
 def _history_meta(
     manifest: Dict[str, Any], events: list[Dict[str, Any]], brief: str
 ) -> tuple[str, str]:
-    identity = manifest.get("identity") if isinstance(manifest.get("identity"), dict) else {}
+    identity_raw = manifest.get("identity")
+    identity: dict[str, Any] = identity_raw if isinstance(identity_raw, dict) else {}
     name = str(manifest.get("name") or identity.get("name") or "").strip()
     role = str(identity.get("role") or manifest.get("role") or "").strip()
     if not name or not role:
@@ -235,13 +236,17 @@ def _history_backfill(sf: Callable[[], Session], user_id: int) -> None:
             return
         _ensure_jobs_table(db)
         _ensure_history_table(db)
-        rows = db.execute(
-            text(
-                "SELECT job_id, events, created_at FROM employee_draft_jobs "
-                "WHERE user_id = :uid AND status = 'done' ORDER BY created_at DESC LIMIT 50"
-            ),
-            {"uid": user_id},
-        ).mappings().all()
+        rows = (
+            db.execute(
+                text(
+                    "SELECT job_id, events, created_at FROM employee_draft_jobs "
+                    "WHERE user_id = :uid AND status = 'done' ORDER BY created_at DESC LIMIT 50"
+                ),
+                {"uid": user_id},
+            )
+            .mappings()
+            .all()
+        )
     for row in rows:
         job_id = str(row["job_id"])
         if _history_exists(sf, job_id):
@@ -256,12 +261,11 @@ def _history_backfill(sf: Callable[[], Session], user_id: int) -> None:
         )
         if not done_ev:
             continue
-        manifest = done_ev.get("manifest") if isinstance(done_ev.get("manifest"), dict) else {}
-        brief = str(
-            manifest.get("description")
-            or (manifest.get("identity") or {}).get("scenario")
-            or ""
-        ).strip()
+        manifest_raw = done_ev.get("manifest")
+        manifest: dict[str, Any] = manifest_raw if isinstance(manifest_raw, dict) else {}
+        identity = manifest.get("identity")
+        scenario = identity.get("scenario") if isinstance(identity, dict) else ""
+        brief = str(manifest.get("description") or scenario or "").strip()
         _history_record_job(
             sf,
             job_id,
@@ -292,23 +296,23 @@ def _history_public(rec: Dict[str, Any], *, detail: bool = False) -> Dict[str, A
 def _history_list(sf: Callable[[], Session], user_id: int, limit: int) -> list[Dict[str, Any]]:
     with sf() as db:
         if not _has_sql(db):
-            rows = [
-                rec
-                for rec in _MEM_HISTORY.values()
-                if int(rec.get("user_id") or 0) == user_id
-            ]
+            rows = [rec for rec in _MEM_HISTORY.values() if int(rec.get("user_id") or 0) == user_id]
             rows.sort(key=lambda r: float(r.get("created_at") or 0), reverse=True)
             return [_history_public(r) for r in rows[:limit]]
         _ensure_history_table(db)
-        rows = db.execute(
-            text(
-                "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
-                "FROM employee_draft_history WHERE user_id = :uid ORDER BY created_at DESC LIMIT :limit"
-            ),
-            {"uid": user_id, "limit": limit},
-        ).mappings().all()
+        db_rows = (
+            db.execute(
+                text(
+                    "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
+                    "FROM employee_draft_history WHERE user_id = :uid ORDER BY created_at DESC LIMIT :limit"
+                ),
+                {"uid": user_id, "limit": limit},
+            )
+            .mappings()
+            .all()
+        )
         out: list[Dict[str, Any]] = []
-        for row in rows:
+        for row in db_rows:
             try:
                 manifest = json.loads(row["manifest"] or "{}")
             except Exception:
@@ -347,13 +351,17 @@ def _history_load(
                 return None
             return _history_public(rec, detail=True)
         _ensure_history_table(db)
-        row = db.execute(
-            text(
-                "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
-                "FROM employee_draft_history WHERE history_id = :hid AND user_id = :uid"
-            ),
-            {"hid": history_id, "uid": user_id},
-        ).mappings().first()
+        row = (
+            db.execute(
+                text(
+                    "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
+                    "FROM employee_draft_history WHERE history_id = :hid AND user_id = :uid"
+                ),
+                {"hid": history_id, "uid": user_id},
+            )
+            .mappings()
+            .first()
+        )
         if not row:
             return None
         try:
@@ -383,7 +391,11 @@ def _history_load(
 def _history_refresh_events(
     events: list[Dict[str, Any]], manifest: Dict[str, Any], name: str, role: str
 ) -> list[Dict[str, Any]]:
-    v2 = manifest.get("employee_config_v2") if isinstance(manifest.get("employee_config_v2"), dict) else {}
+    v2 = (
+        manifest.get("employee_config_v2")
+        if isinstance(manifest.get("employee_config_v2"), dict)
+        else {}
+    )
     out: list[Dict[str, Any]] = []
     for ev in events:
         if not isinstance(ev, dict):
@@ -395,7 +407,14 @@ def _history_refresh_events(
             if isinstance(data, dict):
                 data = dict(data)
                 if stage == "design_v2" and v2:
-                    for key in ("identity", "perception", "memory", "cognition", "actions", "metadata"):
+                    for key in (
+                        "identity",
+                        "perception",
+                        "memory",
+                        "cognition",
+                        "actions",
+                        "metadata",
+                    ):
                         if key in v2:
                             if isinstance(v2[key], dict) and isinstance(data.get(key), dict):
                                 merged = dict(data[key])
@@ -438,14 +457,18 @@ def _history_latest_for_pack(
                 "events": list(rec.get("events") or []),
             }
         _ensure_history_table(db)
-        row = db.execute(
-            text(
-                "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
-                "FROM employee_draft_history WHERE user_id = :uid AND suggested_id = :pid "
-                "ORDER BY created_at DESC LIMIT 1"
-            ),
-            {"uid": user_id, "pid": pid},
-        ).mappings().first()
+        row = (
+            db.execute(
+                text(
+                    "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
+                    "FROM employee_draft_history WHERE user_id = :uid AND suggested_id = :pid "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"uid": user_id, "pid": pid},
+            )
+            .mappings()
+            .first()
+        )
         if not row:
             return None
         try:
@@ -517,7 +540,9 @@ def _mem_job_copy(rec: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _job_create(sf: Callable[[], Session], job_id: str, user_id: int) -> tuple[Dict[str, Any], bool]:
+def _job_create(
+    sf: Callable[[], Session], job_id: str, user_id: int
+) -> tuple[Dict[str, Any], bool]:
     with sf() as db:
         if not _has_sql(db):
             existing = _MEM_JOBS.get(job_id)
@@ -535,13 +560,17 @@ def _job_create(sf: Callable[[], Session], job_id: str, user_id: int) -> tuple[D
             _MEM_JOBS[job_id] = rec
             return _mem_job_copy(rec), True
         _ensure_jobs_table(db)
-        row = db.execute(
-            text(
-                "SELECT job_id, user_id, status, events, created_at, updated_at "
-                "FROM employee_draft_jobs WHERE job_id = :jid"
-            ),
-            {"jid": job_id},
-        ).mappings().first()
+        row = (
+            db.execute(
+                text(
+                    "SELECT job_id, user_id, status, events, created_at, updated_at "
+                    "FROM employee_draft_jobs WHERE job_id = :jid"
+                ),
+                {"jid": job_id},
+            )
+            .mappings()
+            .first()
+        )
         if row:
             return {
                 "job_id": row["job_id"],
@@ -581,13 +610,17 @@ def _job_load(sf: Callable[[], Session], job_id: str) -> Dict[str, Any] | None:
             rec = _MEM_JOBS.get(job_id)
             return _mem_job_copy(rec) if rec else None
         _ensure_jobs_table(db)
-        row = db.execute(
-            text(
-                "SELECT job_id, user_id, status, events, created_at, updated_at "
-                "FROM employee_draft_jobs WHERE job_id = :jid"
-            ),
-            {"jid": job_id},
-        ).mappings().first()
+        row = (
+            db.execute(
+                text(
+                    "SELECT job_id, user_id, status, events, created_at, updated_at "
+                    "FROM employee_draft_jobs WHERE job_id = :jid"
+                ),
+                {"jid": job_id},
+            )
+            .mappings()
+            .first()
+        )
         if not row:
             return None
         return {
@@ -632,7 +665,12 @@ def _job_append(
                     "UPDATE employee_draft_jobs SET events = :events, status = :status, updated_at = :now "
                     "WHERE job_id = :jid"
                 ),
-                {"events": json.dumps(events, ensure_ascii=False), "status": status, "now": now, "jid": job_id},
+                {
+                    "events": json.dumps(events, ensure_ascii=False),
+                    "status": status,
+                    "now": now,
+                    "jid": job_id,
+                },
             )
         else:
             db.execute(
@@ -668,7 +706,11 @@ async def _run_employee_draft_job(
         event_name = ev.get("event")
         if event_name in {"pipeline_done", "pipeline_error"}:
             state["terminal"] = True
-        status = "done" if event_name == "pipeline_done" else ("error" if event_name == "pipeline_error" else None)
+        status = (
+            "done"
+            if event_name == "pipeline_done"
+            else ("error" if event_name == "pipeline_error" else None)
+        )
         _job_append(sf, job_id, ev, status=status)
         if event_name == "pipeline_done":
             try:
@@ -696,11 +738,19 @@ async def _run_employee_draft_job(
                     pass
             prov, mdl, err = await ports.resolve_model(db, user, body.provider, body.model)
             if err or not prov or not mdl:
-                await _emit({"event": "pipeline_error", "stage": "init", "error": err or "未解析出可用模型"})
+                await _emit(
+                    {"event": "pipeline_error", "stage": "init", "error": err or "未解析出可用模型"}
+                )
                 return
             api_key, _ = resolve_api_key(db, cast(int, user_id), prov)
             if not api_key:
-                await _emit({"event": "pipeline_error", "stage": "init", "error": "该供应商未配置可用 API Key"})
+                await _emit(
+                    {
+                        "event": "pipeline_error",
+                        "stage": "init",
+                        "error": "该供应商未配置可用 API Key",
+                    }
+                )
                 return
             base_url = (
                 resolve_base_url(db, cast(int, user_id), prov)
@@ -775,7 +825,11 @@ async def _run_employee_draft_job(
             _job_append(
                 sf,
                 job_id,
-                {"event": "pipeline_error", "stage": state["stage"], "error": "生成任务被服务中断，请重试"},
+                {
+                    "event": "pipeline_error",
+                    "stage": state["stage"],
+                    "error": "生成任务被服务中断，请重试",
+                },
                 status="error",
             )
         except Exception:
@@ -788,7 +842,11 @@ async def _run_employee_draft_job(
                 _job_append(
                     sf,
                     job_id,
-                    {"event": "pipeline_error", "stage": state["stage"], "error": str(exc) or type(exc).__name__},
+                    {
+                        "event": "pipeline_error",
+                        "stage": state["stage"],
+                        "error": str(exc) or type(exc).__name__,
+                    },
                     status="error",
                 )
             except Exception:

@@ -98,9 +98,7 @@ class PricingHint:
 def _strip_think_blocks(text: str) -> str:
     raw = str(text or "").replace("\ufeff", "")
     for tag in ("think", "thinking"):
-        raw = _facade().re.sub(
-            rf"<{tag}>[\s\S]*?</{tag}>", "", raw, flags=_facade().re.I
-        )
+        raw = _facade().re.sub(rf"<{tag}>[\s\S]*?</{tag}>", "", raw, flags=_facade().re.I)
     return raw.strip()
 
 

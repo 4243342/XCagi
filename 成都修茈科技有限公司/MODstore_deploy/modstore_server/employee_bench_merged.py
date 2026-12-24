@@ -1125,8 +1125,14 @@ async def run_and_score_bench(
                     mf_raw = {}
                 v2_raw = mf_raw.get("employee_config_v2") or {}
                 act_raw = (v2_raw.get("actions") or mf_raw.get("actions") or {}) or {}
-                handlers_list = act_raw.get("handlers") if isinstance(act_raw.get("handlers"), list) else None
-                wf_list = mf_raw.get("workflow_employees") if isinstance(mf_raw.get("workflow_employees"), list) else []
+                handlers_list = (
+                    act_raw.get("handlers") if isinstance(act_raw.get("handlers"), list) else None
+                )
+                wf_list = (
+                    mf_raw.get("workflow_employees")
+                    if isinstance(mf_raw.get("workflow_employees"), list)
+                    else []
+                )
                 employee_target = str(mf_raw.get("employee_target") or "pack_only")
                 has_workflow = bool(wf_list) or employee_target == "pack_plus_workflow"
                 try:
@@ -1157,19 +1163,23 @@ async def run_and_score_bench(
                             {
                                 "id": "manifest",
                                 "ok": mv.get("status") == "ok",
-                                "message": "；".join(mv.get("errors") or [])[:300] or "manifest 校验通过",
+                                "message": "；".join(mv.get("errors") or [])[:300]
+                                or "manifest 校验通过",
                             },
                             {
                                 "id": "python_compile",
                                 "ok": pc.get("status") in ("ok", "skipped"),
-                                "message": "；".join(pc.get("errors") or [])[:300] or "Python 编译通过",
+                                "message": "；".join(pc.get("errors") or [])[:300]
+                                or "Python 编译通过",
                             },
                             {
                                 "id": "employee_pack_consistency",
                                 "ok": cc.get("status") in ("ok", "skipped"),
-                                "message": "包体一致性通过"
-                                if cc.get("status") in ("ok", "skipped")
-                                else "；".join(cc.get("warnings") or ["一致性未通过"])[:300],
+                                "message": (
+                                    "包体一致性通过"
+                                    if cc.get("status") in ("ok", "skipped")
+                                    else "；".join(cc.get("warnings") or ["一致性未通过"])[:300]
+                                ),
                             },
                         ],
                     }
@@ -1180,7 +1190,9 @@ async def run_and_score_bench(
                     pack_dir=pack_dir,
                     pipeline_label=pipeline_label,
                     routing_brief=brief,
-                    structured_requirement={"suggested_handlers": handlers_list} if handlers_list else None,
+                    structured_requirement=(
+                        {"suggested_handlers": handlers_list} if handlers_list else None
+                    ),
                     validate_errors=validate_errors,
                     mod_sandbox=mod_sandbox,
                     workflow_sandbox=(

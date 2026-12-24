@@ -170,7 +170,9 @@ async def test_draft_disconnect_keeps_generation_running_in_background(monkeypat
         try:
             await on_event({"event": "stage_start", "stage": "generation"})
             await release.wait()
-            await on_event({"event": "pipeline_done", "stage": "generation", "manifest": {"id": "bg"}})
+            await on_event(
+                {"event": "pipeline_done", "stage": "generation", "manifest": {"id": "bg"}}
+            )
         finally:
             lifecycle.append("generation-stopped")
 

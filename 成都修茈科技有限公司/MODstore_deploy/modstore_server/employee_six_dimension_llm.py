@@ -364,7 +364,8 @@ def _apply_evidence_ceilings(
         finalize_dimension_report,
     )
 
-    dims = report.get("dimensions") if isinstance(report.get("dimensions"), dict) else {}
+    dims_raw = report.get("dimensions")
+    dims: Dict[str, Dict[str, Any]] = dims_raw if isinstance(dims_raw, dict) else {}
     caps: List[Tuple[str, int, str]] = []
     if validate_errors:
         caps.append(("pack_compliance", 59, "存在包体 validate 硬错误"))
@@ -385,7 +386,7 @@ def _apply_evidence_ceilings(
             caps.append(("executability", 40, "实测任务全部失败"))
         elif ok_count / total < 0.5:
             caps.append(("executability", 50, f"实测任务成功率仅 {ok_count}/{total}"))
-    cap_map = {}
+    cap_map: Dict[str, int] = {}
     for key, cap, why in caps:
         cap_map[key] = min(cap_map.get(key, 100), cap)
         if key in dims and int(dims[key].get("score", 0)) > cap:

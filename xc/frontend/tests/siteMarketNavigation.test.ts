@@ -151,11 +151,11 @@ it('developer center exposes real market routes and runnable examples without sc
     '#api-docs',
     '/market/dev?tab=docs',
   ]) expect(hrefs).toContain(target)
-  const router = readFileSync(join(site, 'MODstore_deploy/market/src/router/index.ts'), 'utf8')
+  const router = readFileSync(join(site, 'MODstore_deploy/market/src/main.ts'), 'utf8')
   expect(router).toContain("path: '/dev'")
-  expect(router).toContain("path: 'repository'")
-  expect(router).toContain("path: 'employee'")
-  expect(router).toContain("path: 'unified'")
+  expect(router).toContain("path: '/workbench/repository'")
+  expect(router).toContain("path: '/workbench/employee'")
+  expect(router).toContain("path: '/workbench/unified'")
   for (const target of ['quickstart', 'open-api', 'xcauto', 'api-docs']) expect(page.getElementById(target)).not.toBeNull()
   const examples = Array.from(main.querySelectorAll('#open-api pre code'), (code) => code.textContent ?? '')
   expect(examples).toHaveLength(3)
@@ -182,8 +182,10 @@ it('public API documentation stays in the static site and console links clearly 
   const protectedLinks = Array.from(page.querySelectorAll('main a[href^="/market/dev?tab="]'))
   expect(protectedLinks.length).toBeGreaterThan(0)
   expect(protectedLinks.every(link => link.textContent?.includes('需登录'))).toBe(true)
-  const router = readFileSync(join(site, 'MODstore_deploy/market/src/router/index.ts'), 'utf8')
-  expect(router).toMatch(/path: '\/dev',[\s\S]*?meta: \{ auth: true \}/)
+  const router = readFileSync(join(site, 'MODstore_deploy/market/src/main.ts'), 'utf8')
+  const developerRoute = router.match(/hostRouter\.addRoute\(\{\s*path: '\/dev'[\s\S]*?\n\}\)/)![0]
+  expect(developerRoute).toContain('DeveloperPortalView.vue')
+  expect(developerRoute).not.toContain('publicAccess: true')
 })
 
 it('desktop and website mount the same market presentation rather than maintaining two market pages', () => {
