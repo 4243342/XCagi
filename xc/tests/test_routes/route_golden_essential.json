@@ -106,6 +106,7 @@
   "/api/desktop/automation/profiles/{app_id}",
   "/api/desktop/automation/reception",
   "/api/desktop/automation/status",
+  "/api/desktop/automation/wechat-reception",
   "/api/desktop/automation/workflow/run",
   "/api/desktop/crash-report",
   "/api/desktop/deployment",
