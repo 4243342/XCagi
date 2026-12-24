@@ -74,6 +74,15 @@ def test_registered_domain_and_business_synonyms_are_searchable():
     assert capability_search_score("采购单", "purchase.query", "采购订单")
 
 
+def test_plural_entity_ids_expose_write_actions_for_chinese_domain_queries():
+    assert capability_search_score("客户", "customers.create", "购买单位管理") > 0
+    assert capability_search_score("新增客户", "customers.create", "购买单位管理") > 0
+    assert capability_search_score("创建产品", "products.create", "商品管理") > 0
+    assert capability_search_score(
+        "写入物料", "business_db.write", "受控业务数据库读写工具。允许访问 customers、products、materials"
+    ) > 0
+
+
 def test_denied_candidates_do_not_consume_projection_budget(monkeypatch):
     specs = {
         (f"fixture_{i:02d}", "query"): tool_spec.ToolActionSpecV2(
