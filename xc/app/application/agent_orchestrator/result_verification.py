@@ -180,6 +180,7 @@ def freeze_verification_contract(
         "rollback_version",
         "rebuild_index",
         "cancel_rebuild",
+        "delete_document",
     }:
         from app.application.dataset_rag.document_lifecycle import (
             agent_ingest_read_repository,

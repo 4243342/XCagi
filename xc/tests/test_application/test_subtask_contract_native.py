@@ -426,13 +426,19 @@ def test_native_child_verification_reads_original_sql_goal_and_calls_without_ree
     indirect=True,
     ids=["initial-admission", "restore-original-employee-scope"],
 )
-def test_assignment_capabilities_narrow_native_grants_and_survive_restore(completed_native_child):
+def test_assignment_required_capabilities_keep_authorized_scope_and_survive_restore(
+    completed_native_child,
+):
     state = completed_native_child
     contract = state.child.metadata["subtask_contract"]
-    assert contract["required_capabilities"] == contract["allowed_actions"] == ["business_db.read"]
-    assert "business_db.write" in contract["forbidden_actions"]
+    assert contract["required_capabilities"] == ["business_db.read"]
+    assert contract["allowed_actions"] == ["business_db.read", "business_db.write"]
+    assert "business_db.write" not in contract["forbidden_actions"]
     assert "business_db.read" not in contract["forbidden_actions"]
-    assert state.child.metadata["xiaox_runtime"]["allowed_actions"] == ["business_db.read"]
+    assert state.child.metadata["xiaox_runtime"]["allowed_actions"] == [
+        "business_db.read",
+        "business_db.write",
+    ]
     assert state.child.metadata["runtime_allowed_actions"] == [
         "business_db.read",
         "business_db.write",
@@ -441,8 +447,9 @@ def test_assignment_capabilities_narrow_native_grants_and_survive_restore(comple
         state.child.metadata["runtime_goal_contract"]["scope"]["allowed_actions"]
         == state.child.metadata["runtime_allowed_actions"]
     )
-    with pytest.raises(SubtaskContractError, match="动作不在冻结子任务合同范围内"):
-        check_subtask_execution(state.child, state.repository.get, action="business_db.write")
+    check_subtask_execution(state.child, state.repository.get, action="business_db.write")
+    with pytest.raises(SubtaskContractError):
+        check_subtask_execution(state.child, state.repository.get, action="orders.delete")
     assert native_child_result_verified(state.child, state.repository.get) is True
 
 

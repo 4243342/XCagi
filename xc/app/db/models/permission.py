@@ -77,6 +77,8 @@ MES_PERMISSIONS = {
 
 OFFICE_DOCUMENT_PERMISSIONS = (
     ("tool.generate_office_document.execute", "生成办公文档"),
+    ("tool.excel_import.office_stage", "暂存 Excel 导入数据"),
+    ("tool.excel_import.import_records", "导入 Excel 业务记录"),
     ("tool.excel_toolkit.view", "读取 Excel 单元格内容"),
     ("tool.excel_toolkit.structure", "读取 Excel 表结构"),
     ("tool.excel_toolkit.merged", "读取 Excel 合并单元格"),

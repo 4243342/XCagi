@@ -225,6 +225,7 @@ def _near(value: str, verb: str, target: str, *, left: int, right: int) -> bool:
 
 _UNAVAILABLE_MARKERS = (
     "查不到", "查询不到", "未能查到", "没有查到", "未查到", "无法查询", "无法获取", "无法读取",
+    "无法执行", "无法生成", "未注册", "未找到", "不可用", "未开放", "capability_not_found", "permission_denied",
     "没有这项数据", "没有该数据", "没有相关数据", "没有对应的查询", "没有对应接口", "没有可用接口",
     "当前没有", "平台没有提供", "不提供这项数据", "不提供该数据", "缺少这项数据",
     "cannot find", "can't find", "unable to", "no data", "not available", "no such data",

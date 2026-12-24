@@ -1,5 +1,5 @@
 {
-  "brief": "Excel生成员工：JSON 为中介，上传 .json（含 sheets 或 columns/rows，兼容 Excel 读取员 workbook.json）写出 outputs/output.xlsx，使用 direct_python，禁止编造表格数据。",
+  "brief": "Excel 数据表生成员工：支持上传 .json/.txt/.xlsx 文件或直接传 table_json（含 sheets 或 columns/rows）、顶层 rows/columns/sheets 或 user_query，用 openpyxl 写出扁平 .xlsx 数据表（返回顶层 output_path），禁止编造数据；按企业单据模板套打（如生产单/对账单）请直接调用 generate_office_document（template_id + rows/values），无需走本员工。",
   "mode": "direct_python_file_transform",
   "accepted_extensions": [
     ".json",
@@ -17,11 +17,11 @@
   ],
   "requirements": [
     "Use direct_python only; handlers must be [\"direct_python\"].",
-    "Read JSON / user_query 纯文本 / .txt; write outputs/output.xlsx via openpyxl.",
+    "Accept input file or inline payload.table_json / rows / columns / sheets / user_query; write real .xlsx via openpyxl.",
     "Accept Excel 读取员 workbook.json by flattening row_records/cells into sheet rows.",
-    "Support payload.table_json; optional LLM structures plain text to sheets.",
+    "Template-based 单据（生产单/对账单套打）走 generate_office_document，不走本员工扁平表转换。",
     "Never fabricate rows when inputs/ is empty and payload has no table.",
-    "Return {ok, summary, items, warnings, error, meta}."
+    "Return {ok, summary, items, warnings, error, meta, output_path}."
   ],
   "pack_id": "excel-generate-employee"
 }

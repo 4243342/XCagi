@@ -474,12 +474,10 @@ def prepare_subtask_contract(
         raise SubtaskContractError(
             "subtask_capability_missing", "所选员工当前工具范围不满足任务所需能力"
         )
+    # required_capabilities are validated as a subset of the host-authorized
+    # employee gate above and recorded in the contract, never used to strip
+    # other authorized employee tools (such as document generation).
     required = sorted(set(required))
-    if required and run.metadata.get("runtime_type") == "xiaox":
-        # Model proposals may narrow the employee's original gate, never grant
-        # another capability. Keep the original pack scope for exact restore;
-        # every generation's grant is bounded by these frozen contract actions.
-        actions = required
     from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
     forbidden = sorted(

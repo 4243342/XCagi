@@ -1,9 +1,9 @@
 {
   "id": "excel-generate-employee",
   "name": "Excel 生成员",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "author": "XCAGI",
-  "description": "Excel生成员工：JSON 为中介，上传 .json（含 sheets 或 columns/rows，兼容 Excel 读取员 workbook.json）写出 outputs/output.xlsx，使用 direct_python，禁止编造表格数据",
+  "description": "Excel 数据表生成员工：支持上传 .json/.txt/.xlsx 文件或直接传 table_json（含 sheets 或 columns/rows）、顶层 rows/columns/sheets 或 user_query，用 openpyxl 写出扁平 .xlsx 数据表（返回顶层 output_path），禁止编造数据；按企业单据模板套打（如生产单/对账单）请直接调用 generate_office_document（template_id + rows/values），无需走本员工。",
   "artifact": "employee_pack",
   "scope": "global",
   "dependencies": {
@@ -38,10 +38,10 @@
   "employee_config_v2": {
     "identity": {
       "id": "excel-generate-employee",
-      "version": "1.0.1",
+      "version": "1.1.2",
       "artifact": "employee_pack",
       "name": "Excel 生成员",
-      "description": "Excel生成员工：JSON 为中介，上传 .json（含 sheets 或 columns/rows，兼容 Excel 读取员 workbook.json）写出 outputs/output.xlsx，使用 direct_python，禁止编造表格数据"
+      "description": "Excel 数据表生成员工：支持上传 .json/.txt/.xlsx 文件或直接传 table_json（含 sheets 或 columns/rows）、顶层 rows/columns/sheets 或 user_query，用 openpyxl 写出扁平 .xlsx 数据表（返回顶层 output_path），禁止编造数据；按企业单据模板套打（如生产单/对账单）请直接调用 generate_office_document（template_id + rows/values），无需走本员工。"
     },
     "perception": {
       "type": "json",

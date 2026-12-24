@@ -221,9 +221,20 @@ class ManifestEmployeeRuntime:
             or json.dumps(payload or {}, ensure_ascii=False)[:2000]
         )
         sys_prompt = cfg["system_prompt"] or self.system_prompt
+        kwargs: Dict[str, Any] = {}
+        try:
+            import inspect
+
+            params = inspect.signature(runner.run).parameters
+            accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            for key in ("max_tokens", "temperature"):
+                if key in cfg and (accepts_kwargs or key in params):
+                    kwargs[key] = cfg[key]
+        except (TypeError, ValueError):
+            kwargs = {}
         try:
             result = await asyncio.wait_for(
-                runner.run(task, system_prompt=sys_prompt),
+                runner.run(task, system_prompt=sys_prompt, **kwargs),
                 timeout=300.0,
             )
         except TimeoutError:

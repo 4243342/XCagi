@@ -194,16 +194,17 @@ def _files(
     )
     if business_export:
         suffix = ".xlsx"
+    declared_format = str(step.params.get("output_format") or "").strip().lower()
     if office:
         templated = any(
             step.params.get(key) for key in ("template_id", "template_name", "template")
         )
-        suffix = (
-            ".xlsx"
-            if templated
-            or str(step.params.get("output_format") or "docx").strip().lower() == "xlsx"
-            else ".docx"
-        )
+        if declared_format in {"xlsx", "docx"}:
+            suffix = f".{declared_format}"
+        elif templated:
+            suffix = ""
+        else:
+            suffix = ".docx"
     checks = []
     for artifact in artifacts:
         permitted_types = {"file", "office_document"} if office else {"file"}
@@ -230,7 +231,11 @@ def _files(
             return _report("failed", "result_artifact_scope_mismatch", "run_artifact")
         path = artifact_path(run.run_id, artifact_id)
         actual_suffix = path.suffix
-        permitted = {suffix} if suffix else {".xlsx", ".xlsm", ".csv"}
+        permitted = (
+            {".docx", ".xlsx"}
+            if office and not suffix
+            else ({suffix} if suffix else {".xlsx", ".xlsm", ".csv"})
+        )
         size = metadata.get("size_bytes")
         if (
             actual_suffix not in permitted
@@ -577,6 +582,7 @@ def verify_independent_result(
     dataset_ingest = action in {
         ("dataset_rag", "ingest_document"),
         ("dataset_rag", "rollback_version"),
+        ("dataset_rag", "delete_document"),
     }
     dataset_rebuild = step.tool_id == "dataset_rag" and step.action in {
         "rebuild_index",

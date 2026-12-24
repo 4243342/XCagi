@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
 @pytest.fixture
@@ -753,3 +755,126 @@ def test_csv_employee_infers_columns_across_all_structured_rows(tmp_path):
     assert result["ok"]
     with target.open(encoding="utf-8-sig", newline="") as handle:
         assert list(csv.reader(handle)) == [["订单号", "备注"], ["A-007", ""], ["B-002", "次日付"]]
+
+
+@pytest.mark.parametrize("entry", ["pack_http", "admin_execute"])
+def test_agent_pack_child_admission_under_no_replay_ledger(
+    runtime_entry, tmp_path, monkeypatch, entry
+):
+    from app.application.admin_control.employee_run import execute_admitted_employee
+    from app.domain.task_lifecycle.employee_work import EmployeeWork
+    from app.fastapi_routes.admin_control.employee_backend import CanonicalEmployeeBackend
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    employee_id = "xc-smart-accountant"
+    pack_root = tmp_path / "pack" / employee_id
+    (pack_root / "backend" / "employees").mkdir(parents=True)
+    (pack_root / "backend" / "employees" / "xc_smart_accountant.py").write_text(
+        "def run(payload, ctx):\n    return {'ok': True}\n", encoding="utf-8"
+    )
+    manifest = {
+        "id": employee_id,
+        "version": "1.1.1",
+        "risk": "low",
+        "actions": {"handlers": ["agent"], "tools": []},
+        "employee_config_v2": {
+            "identity": {"id": employee_id, "version": "1.1.1"},
+            "cognition": {"agent": {"system_prompt": "测试会计员工", "model": {}}},
+            "actions": {"handlers": ["agent"], "tools": []},
+        },
+    }
+    (pack_root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    import app.application.employee_runtime.agent as agent_module
+
+    monkeypatch.setattr(
+        agent_module,
+        "load_employee_pack_from_disk",
+        lambda _eid: {
+            "pack_id": employee_id,
+            "pack_dir": str(pack_root),
+            "version": "1.1.1",
+            "manifest": manifest,
+        },
+    )
+    if entry == "pack_http":
+        from app.mod_sdk.employee_pack_runtime import build_employee_pack
+
+        app = FastAPI()
+        build_employee_pack(employee_id, "xc_smart_accountant", "XC智能会计", "")[
+            "register_fastapi_routes"
+        ](app, employee_id)
+        resp = TestClient(app, headers=runtime_entry.actor.headers).post(
+            f"/api/mod/{employee_id}/employees/{employee_id}/run",
+            json={"task": "请核对接口", "idempotency_key": "agent-child-http"},
+        )
+        assert resp.status_code == 200 and resp.json()["success"], resp.text
+        assert resp.json()["execution_state"] == "completed"
+        return
+
+    backend = CanonicalEmployeeBackend()
+
+    def run(work):
+        run_id = backend.start(work)
+        result = backend.execute(work, run_id)
+        backend.verify(work.employee_id, result)
+        return result
+
+    for attempt in (1, 2):
+        receipt = execute_admitted_employee(
+            EmployeeWork(
+                employee_id=employee_id,
+                task="请核对接口",
+                payload={"task": "请核对接口"},
+                user_id=int(runtime_entry.actor.user_id),
+                tenant_id=int(runtime_entry.actor.tenant_id or 0),
+                session_id=runtime_entry.actor.session_id,
+                workspace_root=str(tmp_path),
+                idempotency_key=f"agent-child-exec-{attempt}",
+                runtime_context={**runtime_entry.actor.context, "workspace_root": str(tmp_path)},
+            ),
+            run,
+        )
+        assert receipt["success"] and receipt["execution_state"] == "completed", receipt
+        outputs = receipt["result"]["outputs"]
+        assert outputs[0]["ok"] and outputs[0]["runtime"] == "xiaox", outputs
+
+
+@pytest.mark.parametrize("damage", ["manual_recovery", "expired_deadline"])
+def test_unreconciled_ancestor_still_blocks_xiaox_child(runtime_entry, damage):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_runtime import gateway
+
+    rt = runtime_entry
+    context = {
+        **rt.actor.context,
+        "session_id": None,
+        "conversation_id": None,
+        "turn_id": "ancestor-turn",
+    }
+    parent = AgentRun(user_id=str(rt.actor.user_id), message="parent", status="running")
+    parent.metadata.update(
+        runtime_context=context,
+        non_retryable=True,
+        admin_employee_receipt_deadline="2999-01-01T00:00:00+00:00",
+    )
+    if damage == "manual_recovery":
+        parent.metadata["recovery"] = {"state": "manual_reconciliation_required"}
+    else:
+        parent.metadata["admin_employee_receipt_deadline"] = "2020-01-01T00:00:00+00:00"
+    parent, _ = rt.repository.create_task_run(parent, initial_only=False)
+
+    result = gateway.run_runtime_task(
+        task="child",
+        system_prompt="child",
+        settings=rt.settings,
+        runtime_context={
+            **context,
+            "turn_id": "child-" + damage,
+            "parent_run_id": parent.run_id,
+            "run_id": parent.run_id,
+            "step_id": "step-1",
+            "node_id": "node-1",
+        },
+    )
+    assert result["ok"] is False and result["error_code"] == "reconciliation_required", result

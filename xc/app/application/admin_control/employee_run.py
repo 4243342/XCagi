@@ -686,8 +686,8 @@ def execute_admitted_employee(
         task_id=task_id,
         turn_id=work.idempotency_key,
         idempotency_key=work.idempotency_key,
-        conversation_id=task_id,
-        session_id=task_id,
+        conversation_id=None,
+        session_id=None,
         source=source,
         task_type="employee",
     )

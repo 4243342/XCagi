@@ -285,7 +285,15 @@ def _action_direct_python_module(
     # No-file document requests use deterministic vendor conversion.
     is_generate = "generate" in employee_id.lower()
     has_file = bool(str(payload.get("file_path") or payload.get("path") or "").strip())
-    if is_generate and not has_file and str(payload.get("user_request") or "").strip():
+    if (
+        is_generate
+        and not has_file
+        and str(payload.get("user_request") or "").strip()
+        and not (
+            employee_id == "excel-generate-employee"
+            and any(payload.get(k) for k in ("table_json", "rows", "sheets", "columns"))
+        )
+    ):
         return _action_vendor_convert(pack_root, employee_id, payload, workspace_root)
     ctx = _build_enriched_ctx(
         skill_id or employee_id,
@@ -327,6 +335,11 @@ def _action_direct_python_module(
                 else {}
             ),
             "output": out,
+            **(
+                {"output_path": str(out["output_path"])}
+                if isinstance(out.get("output_path"), str) and out.get("output_path")
+                else {}
+            ),
         }
     return {"handler": "direct_python", "ok": True, "output": out}
 

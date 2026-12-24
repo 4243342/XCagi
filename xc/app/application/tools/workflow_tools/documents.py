@@ -2,10 +2,78 @@
 
 from __future__ import annotations
 
+import io
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 from app.application.tools.workflow_tools.contracts import Payload
+
+
+def _cell_text(value: object) -> object:
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _table_grid(rows: list, values: dict) -> tuple[list, list[list]]:
+    dict_rows = [row for row in rows if isinstance(row, dict)]
+    if rows and len(dict_rows) == len(rows):
+        headers = list(dict.fromkeys(str(k) for row in dict_rows for k in row))
+        return headers, [[row.get(h, "") for h in headers] for row in rows]
+    if rows:
+        width = max((len(r) if isinstance(r, (list, tuple)) else 1 for r in rows), default=1)
+        headers = [f"列{i}" for i in range(1, width + 1)]
+        body = []
+        for row in rows:
+            cells = (
+                [_cell_text(v) for v in row]
+                if isinstance(row, (list, tuple))
+                else [_cell_text(row)]
+            )
+            body.append((cells + [""] * width)[:width])
+        return headers, body
+    return ["字段", "值"], [[str(k), _cell_text(v)] for k, v in values.items()]
+
+
+def _render_table_document(rows: list, values: dict, output_format: str, title: str) -> bytes:
+    headers, body = _table_grid(rows, values)
+    buffer = io.BytesIO()
+    if output_format == "xlsx":
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "明细" if rows else "字段"
+        sheet.append(headers)
+        for row in body:
+            sheet.append(row)
+        if rows and values:
+            summary = workbook.create_sheet("汇总字段")
+            summary.append(["字段", "值"])
+            for k, v in values.items():
+                summary.append([str(k), _cell_text(v)])
+        workbook.save(buffer)
+        workbook.close()
+    else:
+        from docx import Document
+
+        document = Document()
+        document.add_heading(title[:80] or "业务单据", level=1)
+        table = document.add_table(rows=len(body) + 1, cols=len(headers))
+        for col, header in enumerate(headers):
+            table.cell(0, col).text = str(header)
+        for r_idx, row in enumerate(body, start=1):
+            for col, value in enumerate(row):
+                table.cell(r_idx, col).text = "" if value is None else str(value)
+        if rows and values:
+            kv = document.add_table(rows=len(values) + 1, cols=2)
+            kv.cell(0, 0).text, kv.cell(0, 1).text = "字段", "值"
+            for r_idx, (k, v) in enumerate(values.items(), start=1):
+                kv.cell(r_idx, 0).text, kv.cell(r_idx, 1).text = str(k), str(_cell_text(v) or "")
+        document.save(buffer)
+    return buffer.getvalue()
 
 
 def _fill_from_template(args: Payload, runtime_context: Payload | None) -> Payload | None:
@@ -95,13 +163,34 @@ def generate_office_document(
         or args.get("message")
         or ""
     ).strip()
-    raw_format = str(args.get("output_format") or "docx").lower().strip()
+    rows = args.get("rows") if isinstance(args.get("rows"), list) else []
+    values = args.get("values") if isinstance(args.get("values"), dict) else {}
+    raw_format = str(args.get("output_format") or ("xlsx" if rows or values else "docx")).lower().strip()
     output_format: Literal["docx", "xlsx"] = "xlsx" if raw_format == "xlsx" else "docx"
+    if rows or values:
+        stem = Path(str(args.get("output_name") or "").strip()).stem or "业务明细表"
+        name = f"{stem}.{output_format}"
+        content = _render_table_document(rows, values, output_format, stem)
+        return _store_result(
+            content,
+            name,
+            output_format,
+            request or f"结构化业务数据（{len(rows)} 行明细）",
+            store,
+            {"output_format": output_format, "row_count": len(rows)},
+            runtime_context=runtime_context,
+        )
     if not request:
         return {"success": False, "error": "missing_user_request"}
     content, name = generate(request, output_format)
     return _store_result(
-        content, name, output_format, request, store, runtime_context=runtime_context
+        content,
+        name,
+        output_format,
+        request,
+        store,
+        {"output_format": output_format},
+        runtime_context=runtime_context,
     )
 
 

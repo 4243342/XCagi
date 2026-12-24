@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import sys
+from pathlib import Path
 from typing import Any, Dict
 
 from app.mod_sdk.errors import BOUNDARY_ERRORS
@@ -11,9 +14,17 @@ from app.mod_sdk.file_employee_support import FileEmployeeSupport
 
 EMPLOYEE_ID = "excel-generate-employee"
 EMPLOYEE_LABEL = "Excel 生成员"
-SYSTEM_PROMPT = "你是Excel 生成员。你必须按 direct_python 方式处理真实文件，读取 payload 中的 file_path/path/excel_path，必要时使用打包模板，成功条件是实际写出输出文件。任何输入缺失、模板缺失、转换模块异常都要返回明确错误，禁止编造已完成。"
+DESC = (
+    "Excel 数据表生成员工：支持上传 .json/.txt/.xlsx 文件或直接传 table_json（含 sheets 或 columns/rows）、"
+    "顶层 rows/columns/sheets 或 user_query，用 openpyxl 写出扁平 .xlsx 数据表（返回顶层 output_path），禁止编造数据；"
+    "按企业单据模板套打（如生产单/对账单）请直接调用 generate_office_document（template_id + rows/values），无需走本员工。"
+)
+SYSTEM_PROMPT = (
+    "你是 Excel 生成员，负责把真实 JSON 表格数据（table_json/rows/sheets 或输入文件）写成 .xlsx 数据表并返回 output_path；"
+    "按模板套打单据请改用 generate_office_document。"
+)
 RULE_SPEC = {
-    "brief": "Excel生成员工：JSON 为中介，上传 .json（含 sheets 或 columns/rows，兼容 Excel 读取员 workbook.json）写出 outputs/output.xlsx，使用 direct_python，禁止编造表格数据。",
+    "brief": DESC.rstrip("。") + "。",
     "mode": "direct_python_file_transform",
     "accepted_extensions": [".json", ".txt"],
     "default_action": "convert",
@@ -22,11 +33,11 @@ RULE_SPEC = {
     "output_schema": ["sheets", "columns", "rows", "sheet_count", "meta"],
     "requirements": [
         'Use direct_python only; handlers must be ["direct_python"].',
-        "Read JSON / user_query 纯文本 / .txt; write outputs/output.xlsx via openpyxl.",
+        "Accept input file or inline payload.table_json / rows / columns / sheets / user_query; write real .xlsx via openpyxl.",
         "Accept Excel 读取员 workbook.json by flattening row_records/cells into sheet rows.",
-        "Support payload.table_json; optional LLM structures plain text to sheets.",
+        "Template-based 单据（生产单/对账单套打）走 generate_office_document，不走本员工扁平表转换。",
         "Never fabricate rows when inputs/ is empty and payload has no table.",
-        "Return {ok, summary, items, warnings, error, meta}.",
+        "Return {ok, summary, items, warnings, error, meta, output_path}.",
     ],
     "pack_id": "excel-generate-employee",
 }
@@ -64,9 +75,49 @@ async def run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
             sys.path.insert(0, str(vendor_dir))
         from excel_generate.convert import convert_file
 
-        src = _resolve_input(payload, ctx)
+        try:
+            src = _resolve_input(payload, ctx)
+        except FileNotFoundError:
+            src = None
         out = _resolve_output(payload, ctx)
         template = _resolve_template(payload, ctx)
+        if src is None:
+            inline = payload.get("table_json")
+            if not (isinstance(inline, dict) and inline):
+                inline = {
+                    key: payload[key]
+                    for key in ("sheets", "columns", "rows", "sheet")
+                    if payload.get(key)
+                }
+            text_query = str(
+                payload.get("user_query")
+                or payload.get("plain_text")
+                or payload.get("user_request")
+                or ""
+            ).strip()
+            if not inline and not text_query:
+                return _err(
+                    "缺少 file_path 或内联数据：请提供输入文件或 table_json/rows/user_query。",
+                    meta={"handler": "direct_python", "action": "convert"},
+                )
+            spec_data: Dict[str, Any] = inline if inline else {"user_query": text_query}
+            if inline:
+                payload.setdefault("table_json", inline)
+            else:
+                payload.setdefault("user_query", text_query)
+            seed = hashlib.sha256(
+                json.dumps(spec_data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()[:12]
+            if not payload.get("output_relpath") and not payload.get("output_path"):
+                out = out.with_name(f"output_{seed}.xlsx")
+            src = (
+                Path(str(ctx.get("workspace_root") or out.parent)).resolve()
+                / ".xcagi"
+                / "employee-inputs"
+                / f"{EMPLOYEE_ID}-{seed}.json"
+            )
+            src.parent.mkdir(parents=True, exist_ok=True)
+            src.write_text(json.dumps(spec_data, ensure_ascii=False), encoding="utf-8")
         result = convert_file(
             src, out, template_path=template, payload=payload, ctx=ctx, rule_spec=RULE_SPEC
         )
@@ -96,6 +147,7 @@ async def run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
             "warnings": normalized["warnings"],
             "error": normalized["error"],
             "meta": normalized["meta"],
+            "output_path": str(out),
         }
     except BOUNDARY_ERRORS as exc:
         return _err(

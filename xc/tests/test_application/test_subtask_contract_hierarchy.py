@@ -293,7 +293,7 @@ def test_native_assignment_rejects_old_valid_review_after_original_tree_revision
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["initial", "original-resume"])
-def test_hierarchy_and_assignment_required_capabilities_intersect_before_native_grant(
+def test_hierarchy_and_assignment_required_capabilities_keep_authorized_scope(
     dynamic_chat_runtime, local_tools, monkeypatch, staged
 ):
     state = dynamic_chat_runtime
@@ -331,9 +331,12 @@ def test_hierarchy_and_assignment_required_capabilities_intersect_before_native_
     assert result["ok"] is True and result["business_completed"] is True, result
     child = state.repository.get(result["run_id"])
     assert child.metadata["runtime_allowed_actions"] == ["business_db.read", "products.query"]
-    assert child.metadata["xiaox_runtime"]["allowed_actions"] == ["business_db.read"]
+    assert child.metadata["xiaox_runtime"]["allowed_actions"] == ["business_db.read", "products.query"]
     assert child.metadata["subtask_contract"]["required_capabilities"] == ["business_db.read"]
-    assert child.metadata["subtask_contract"]["allowed_actions"] == ["business_db.read"]
+    assert child.metadata["subtask_contract"]["allowed_actions"] == [
+        "business_db.read",
+        "products.query",
+    ]
     assert native_child_result_verified(child, state.repository.get) is True
 
 

@@ -472,7 +472,7 @@ class XiaoxBindingStore:
         binding = self.update(run_id, grant)
         return XiaoxGrant(binding, tokens["mcp"], tokens["model"])
 
-    def _validate_control(self, run: AgentRun) -> None:
+    def _validate_control(self, run: AgentRun, *, for_ancestor: bool = False) -> None:
         from app.application.agent_orchestrator.subtask_contracts import check_subtask_execution
         from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
         from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
@@ -484,7 +484,7 @@ class XiaoxBindingStore:
             if run.run_id in seen:
                 raise XiaoxBindingError("owner_changed", "任务父子关联形成循环")
             seen.add(run.run_id)
-            self._validate_run_control(run)
+            self._validate_run_control(run, for_ancestor=for_ancestor or run is not original)
             parent_id = str((run.metadata.get("runtime_context") or {}).get("parent_run_id") or "")
             if not parent_id:
                 break
@@ -506,7 +506,7 @@ class XiaoxBindingStore:
         except SubtaskContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
 
-    def _validate_run_control(self, run: AgentRun) -> None:
+    def _validate_run_control(self, run: AgentRun, *, for_ancestor: bool = False) -> None:
         if "_employee_event_binding" in (run.metadata.get("runtime_context") or {}):
             from app.application.employee_runtime.triggers import recheck_employee_event_admission
 
@@ -514,7 +514,16 @@ class XiaoxBindingStore:
                 raise XiaoxBindingError(
                     "employee_event_admission_revoked", "原员工事件自治授权已失效"
                 )
-        if (
+        if for_ancestor:
+            from app.application.agent_orchestrator.subtask_contract_sql import (
+                _parent_reconciliation_required,
+            )
+
+            with self.repository._session_scope(read_only=True) as db:
+                unreconciled = _parent_reconciliation_required(db, run)
+            if unreconciled:
+                raise XiaoxBindingError("reconciliation_required", "业务执行结果尚未确定，禁止重放")
+        elif (
             run.metadata.get("non_retryable")
             or (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required"
         ):

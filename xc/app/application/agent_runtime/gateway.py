@@ -415,11 +415,9 @@ async def run_runtime_task_async(
             if parent.status != "blocked":
                 store._validate_control(parent)
         elif ancestor is not None:
-            store._validate_control(ancestor)
+            store._validate_control(ancestor, for_ancestor=True)
         # Read-only replay and deferred execution never start paid qualification.
-        deferred = (
-            start_paused or start_queued or (parent is not None and parent.status == "blocked")
-        )
+        deferred = start_paused or start_queued or (parent is not None and parent.status == "blocked")
         failure_stage = "runtime_setup"
         first_claim = False
         explicit_settings = settings is not None

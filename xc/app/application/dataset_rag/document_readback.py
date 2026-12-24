@@ -254,8 +254,10 @@ def verify_agent_document(
     if _ensure_dataset_permission(access, DATASET_READ_PERMISSION, dataset_id=dataset_id):
         return _report("inconclusive", "result_read_permission_unavailable", source)
     rollback = step.action == "rollback_version"
+    delete_doc = step.action == "delete_document"
+    parsed_file = bool(step.params.get("file_path"))
     text = str(step.params.get("text") or "").strip()
-    if (not rollback and not text) or step.params.get("file_path"):
+    if not (rollback or text or parsed_file or delete_doc):
         return _report("inconclusive", "result_source_verification_unavailable", source)
     key = idempotency_scope_key(context, step.tool_id, step.action, step.params)
     receipt = _reread_claim(key, durable_read_only=True)
@@ -271,6 +273,33 @@ def verify_agent_document(
     ).get("dataset_store_sha256"):
         return _report("failed", "result_scope_mismatch", source)
     snapshot = repository.read_committed_dataset(dataset_id)
+    if delete_doc:
+        document_id = str(step.params.get("document_id") or "").strip()
+        if (
+            output.get("success") is not True
+            or str(output.get("dataset_id") or "") != dataset_id
+            or not document_id
+            or str(output.get("document_id") or "") != document_id
+        ):
+            return _report("failed", "result_scope_mismatch", source)
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("documents"), dict) or not isinstance(snapshot.get("chunks"), list):
+            return _report("inconclusive", "result_source_unavailable", source)
+        still_present = document_id in snapshot["documents"] or any(
+            isinstance(chunk, dict)
+            and (chunk.get("metadata") or {}).get("document_id") == document_id
+            for chunk in snapshot["chunks"]
+        )
+        if still_present:
+            return _report("failed", "result_document_chunks_changed", source)
+        return _report(
+            "verified",
+            "result_document_verified",
+            source,
+            dataset_id=dataset_id,
+            document_id=document_id,
+            scope="current_deleted_document_storage",
+            vector_index_verified=False,
+        )
     returned = output.get("document")
     if (
         snapshot is None
@@ -344,11 +373,34 @@ def verify_agent_document(
     ):
         return _report("inconclusive", "result_document_unavailable", source)
     chunks = [chunk for chunk in chunks if chunk["metadata"].get("document_id") == document_id]
-    mismatch = document_content_mismatch(
-        document, chunks, text=text, access=access, dataset_id=dataset_id
-    )
-    if mismatch:
-        return _report("failed", mismatch, source)
+    file_document = parsed_file or str(document.get("parser") or "") != "inline_text"
+    digest = str((metadata or {}).get("document_content_hash") or "")
+    if file_document and not rollback:
+        if (
+            type(document.get("chunk_count")) is not int
+            or not chunks
+            or len(chunks) != document["chunk_count"]
+            or len(digest) != 64
+            or not document_visible_to(document.get("metadata") or {}, access)
+            or any(
+                not isinstance(chunk.get("text"), str)
+                or not chunk["text"].strip()
+                or chunk["metadata"].get("document_content_hash") != digest
+                or chunk["metadata"].get("dataset_id") != dataset_id
+                or chunk["metadata"].get("tenant_id") != document.get("tenant_id")
+                or chunk["metadata"].get("version_label") != document.get("version_label")
+                or chunk["metadata"].get("document_version") != document.get("version")
+                or not document_visible_to(chunk["metadata"], access)
+                for chunk in chunks
+            )
+        ):
+            return _report("failed", "result_document_chunks_changed", source)
+    else:
+        mismatch = document_content_mismatch(
+            document, chunks, text=text, access=access, dataset_id=dataset_id
+        )
+        if mismatch:
+            return _report("failed", mismatch, source)
     if rollback:
         # Rollback preserves exact file whitespace, unlike normalized inline ingestion.
         try:
@@ -372,7 +424,10 @@ def verify_agent_document(
         )
     ) or (
         not output.get("duplicate")
-        and document.get("source") != (str(step.params.get("source") or "").strip() or "inline")
+        and document.get("source") != (
+            str(step.params.get("source") or "").strip()
+            or ("inline" if not file_document else str(document.get("source") or ""))
+        )
     ):
         return _report("failed", "result_document_mismatch", source)
     return _report(
@@ -384,13 +439,13 @@ def verify_agent_document(
         tenant_id=tenant,
         actor_id=access.actor_id,
         document_version=document["version"],
-        text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest() if text else digest,
         chunk_count=len(chunks),
         chunks_sha256=canonical_hash(chunks),
         receipt_sha256=canonical_hash(receipt["output"]),
         scope="current_rollback_document_storage"
         if rollback
-        else "current_inline_document_storage",
+        else ("current_parsed_document_storage" if file_document else "current_inline_document_storage"),
         vector_index_verified=False,
         **target_evidence,
     )
