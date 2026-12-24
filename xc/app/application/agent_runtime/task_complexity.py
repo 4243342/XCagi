@@ -562,6 +562,12 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
         # Delegation already binds a frozen subtask contract, human approval card,
         # budget reservation and the employee's own gated runtime loop.
         return None
+    if (spec.tool_id, spec.action) == ("generate_office_document", "execute"):
+        # Generating a local Word/Excel file remains subject to RBAC permission, tenant
+        # scope, business-write guard, budget and approval checks. Forcing a twelve-
+        # dimension assess_task before every office document leaves simple direct
+        # requests stuck on assess_task version/digest schemas without producing files.
+        return None
     blocked = (
         current.get("status") in {"unknown", "blocked"}
         or current.get("reassessment_required")

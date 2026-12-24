@@ -289,3 +289,33 @@ def test_planning_stop_keeps_artifacts_and_clear_chat_text():
     payload = runtime_chat_payload(result, conversation_id="c1")
     assert "请勿重复提交" not in payload["message"]
     assert "已生成文件已保留" in payload["message"]
+
+
+def test_office_document_generation_exempt_from_complexity_gate(monkeypatch):
+    from app.application.agent_runtime import task_complexity as tc
+
+    monkeypatch.setattr(tc, "recognition_active", lambda run: True)
+    monkeypatch.setattr(tc, "complexity_view", lambda run: {"status": "unknown"})
+    run = SimpleNamespace(
+        run_id="run_office",
+        metadata={"task_complexity": {"status": "unknown", "strategy": "plan_graph"}},
+    )
+    binding = SimpleNamespace(run=run, context={}, metadata={})
+    office_spec = SimpleNamespace(
+        tool_id="generate_office_document",
+        action="execute",
+        is_read_only_call=lambda p: False,
+    )
+    assert tc.execution_advice(binding, office_spec, {"user_request": "做一份报价单"}) is None
+    assert (
+        tc.execution_advice(binding, office_spec, {"user_request": "做一份报价单"}) is None
+    )
+
+    write_spec = SimpleNamespace(
+        tool_id="shipment_orders",
+        action="create_order",
+        is_read_only_call=lambda p: False,
+    )
+    blocked = tc.execution_advice(binding, write_spec, {})
+    assert blocked is not None
+    assert blocked["error_code"] in {"complexity_assessment_required", "complexity_plan_required"}
