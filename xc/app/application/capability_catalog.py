@@ -271,8 +271,10 @@ def available_employees(
         and row.get("runtime_ok") is True
         and row.get("enabled") is not False
         and (pack_dir := resolve_pack_dir(str(row["pack_id"]))) is not None
-        and pack_has_direct_python_runtime(pack_dir)
-        and verify_direct_python_pack_trust(pack_dir)[0]
+        and (
+            not pack_has_direct_python_runtime(pack_dir)
+            or verify_direct_python_pack_trust(pack_dir)[0]
+        )
         and host_employee_denial(candidate_pack_ids(str(row["pack_id"])), {}, context) is None
     ]
     for row in employees:
