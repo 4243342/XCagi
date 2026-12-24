@@ -222,7 +222,6 @@ def test_direct_audit_append_sanitizes_nested_credentials_without_object_repr(
     assert stored["details"] == {"object": "<omitted>"}
 
 
-
 def test_audit_receipt_requires_confirmed_append(tmp_path, monkeypatch):
     from app.utils.logging.audit_logger import audit_log
 
@@ -242,7 +241,6 @@ def test_fsync_failure_never_grants_receipt(tmp_path, monkeypatch):
     monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     with patch("app.utils.logging.audit_events.os.fsync", side_effect=OSError("fixture")):
         assert audit_log("uncertain") is None
-
 
 
 def test_torn_audit_tail_cannot_absorb_next_receipt(tmp_path, monkeypatch):

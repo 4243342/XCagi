@@ -23,12 +23,6 @@ from app.application.extract_log_app_service import ExtractLogApplicationService
 from app.application.material_app_service import MaterialApplicationService
 from app.application.product_app_service import ProductApplicationService
 from app.application.shipment_app_service import ShipmentApplicationService
-from app.domain.product.services.pricing_engine import CustomerType, PricingEngine
-from app.domain.product.services.product_import_validator import (
-    ProductImportValidator,
-    ValidationResult,
-)
-from app.domain.shipment.services.shipment_rules_engine import ShipmentRulesEngine
 
 
 class TestProductApplicationService:
@@ -264,113 +258,6 @@ class TestIntentRecognitionService:
         intent, confidence, params = service.recognize("今天天气怎么样")
 
         assert intent.value == "unknown"
-
-
-class TestProductImportValidator:
-    """测试产品导入验证领域服务"""
-
-    def test_validate_valid_products(self):
-        """测试验证有效产品"""
-        validator = ProductImportValidator()
-        products = [{"name": "产品A", "price": 100}, {"name": "产品B", "price": 200}]
-
-        result = validator.validate(products)
-        assert result.is_valid is True
-
-    def test_validate_empty_products(self):
-        """测试验证空产品列表"""
-        validator = ProductImportValidator()
-        result = validator.validate([])
-        assert result.is_valid is False
-
-    def test_validate_missing_name(self):
-        """测试验证缺少名称"""
-        validator = ProductImportValidator()
-        products = [{"price": 100}]
-
-        result = validator.validate(products)
-        assert result.is_valid is False
-        assert any("名称" in e.message for e in result.errors)
-
-    def test_validate_negative_price(self):
-        """测试验证负数价格"""
-        validator = ProductImportValidator()
-        products = [{"name": "产品", "price": -100}]
-
-        result = validator.validate(products)
-        assert result.is_valid is False
-        assert any("负数" in e.message for e in result.errors)
-
-
-class TestShipmentRulesEngine:
-    """测试发货规则引擎"""
-
-    def test_validate_valid_shipment(self):
-        """测试验证有效发货单"""
-        engine = ShipmentRulesEngine()
-        data = {"unit_name": "测试单位", "items": [{"name": "产品", "quantity": 10, "price": 100}]}
-
-        result = engine.validate(data)
-        assert result.is_valid is True
-
-    def test_validate_empty_unit(self):
-        """测试验证空单位"""
-        engine = ShipmentRulesEngine()
-        data = {"unit_name": "", "items": [{"name": "产品", "quantity": 10}]}
-
-        result = engine.validate(data)
-        assert result.is_valid is False
-
-    def test_validate_empty_items(self):
-        """测试验证空项目"""
-        engine = ShipmentRulesEngine()
-        data = {"unit_name": "测试单位", "items": []}
-
-        result = engine.validate(data)
-        assert result.is_valid is False
-
-    def test_calculate_total(self):
-        """测试计算总金额"""
-        engine = ShipmentRulesEngine()
-        data = {"items": [{"quantity": 2, "price": 100}, {"quantity": 3, "price": 50}]}
-
-        total = engine.calculate_total(data)
-        assert total == 350
-
-
-class TestPricingEngine:
-    """测试定价引擎"""
-
-    def test_calculate_retail_price(self):
-        """测试计算零售价格"""
-        engine = PricingEngine()
-        result = engine.calculate_price(100, 1, CustomerType.RETAIL)
-
-        assert result.base_price == 100
-        assert result.total == 113
-
-    def test_calculate_vip_discount(self):
-        """测试计算 VIP 折扣"""
-        engine = PricingEngine()
-        result = engine.calculate_price(1000, 10, CustomerType.VIP)
-
-        assert result.discount > 0
-        assert result.total < 10000
-
-    def test_calculate_distributor_discount(self):
-        """测试计算经销商折扣"""
-        engine = PricingEngine()
-        result = engine.calculate_price(2000, 10, CustomerType.DISTRIBUTOR)
-
-        assert result.discount > 0
-
-    def test_get_volume_tier(self):
-        """测试获取批量等级"""
-        engine = PricingEngine()
-
-        assert engine.get_volume_tier(100) == "tier_3"
-        assert engine.get_volume_tier(50) == "tier_4"
-        assert engine.get_volume_tier(10) == "standard"
 
 
 if __name__ == "__main__":

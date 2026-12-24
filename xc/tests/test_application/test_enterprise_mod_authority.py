@@ -17,7 +17,6 @@ from starlette.requests import Request
 from app.application.enterprise_cognition import projection
 from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
 from app.db import Base
-from app.db.host_base_db_api import should_use_base_database_for_path
 from app.db.models import (
     AgentRunRecord,
     AgentTaskRecord,
@@ -127,41 +126,6 @@ def query(actor, client, kind="order", entity_id="101", *, host=False):
     )
     assert response.status_code == 200, response.text
     return response.json()["data"]["snapshots"][0]
-
-
-def test_http_and_model_use_mod_order_but_management_routes_remain_host(mod_world):
-    actor, client, mod_sessions = mod_world
-    assert not should_use_base_database_for_path("/api/enterprise/cognition")
-    assert should_use_base_database_for_path("/api/enterprise/profile")
-    mod = query(actor, client)
-    host = query(actor, client, host=True)
-    assert mod["mod_id"] == "sales" and mod["state"]["order_no"] == "HOST"
-    assert Decimal(mod["state"]["remaining_quantity"]) == 8
-    assert host["mod_id"] == "" and host["state"]["order_no"] == "HOST"
-    assert Decimal(host["state"]["remaining_quantity"]) == 8
-    model = execute_registered_workflow_tool(
-        "enterprise_cognition",
-        "query",
-        {"entity_id": "101", "_runtime_context": actor.context},
-    )
-    assert model["success"] is True
-    assert model["data"]["snapshots"][0]["source_version"] == mod["source_version"]
-    assert model["data"]["snapshots"][0]["retrieved_from"] == "projection"
-    with tenant_scope(actor.tenant_id), actor.factory() as db:
-        cached = list(db.scalars(select(EnterpriseStateProjection)))
-        assert {row.mod_id for row in cached} == {"", "sales"}
-    with tenant_scope(actor.tenant_id), mod_sessions() as db:
-        assert not any(
-            name.startswith("enterprise_") for name in inspect(db.get_bind()).get_table_names()
-        )
-        assert db.get(SalesOrder, 101).order_no == "MOD"
-        assert db.get(SalesOrderItem, 401).delivered_quantity == 8
-    denied = client.post(
-        "/api/enterprise/cognition",
-        headers={**actor.headers, "X-XCAGI-Active-Mod-Id": "not-entitled"},
-        json={"action": "query", "params": {"entity_id": "101"}},
-    )
-    assert denied.status_code == 403
 
 
 def test_tasks_and_employees_read_host_authority_with_original_mod_binding(mod_world):

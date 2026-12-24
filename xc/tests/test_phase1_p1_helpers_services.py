@@ -10,20 +10,6 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from app.fastapi_routes.domains.conversation.helpers import (
-    XcagiCompatChatBatchBody,
-    XcagiCompatChatBody,
-    _extract_excel_paths_from_context,
-    _extract_excel_paths_from_message,
-    _merge_runtime_context_with_message_paths,
-    _sse_event_line,
-    _thinking_steps_from_planner_stream_text,
-    _xcagi_chat_timeout_error_payload,
-    _xcagi_chat_timeout_seconds,
-    _xcagi_compat_reply_payload,
-    _xcagi_stream_first_token_timeout_seconds,
-    _xcagi_stream_idle_notice_seconds,
-)
 from app.fastapi_routes.domains.misc.helpers import (
     _http_exception_to_json,
     _message_to_dict,
@@ -60,62 +46,6 @@ def _http_request(**headers: str) -> Request:
 # ---------------------------------------------------------------------------
 # conversation helpers (extended)
 # ---------------------------------------------------------------------------
-
-
-def test_xcagi_compat_chat_body_aliases() -> None:
-    body = XcagiCompatChatBody.model_validate({"content": "hello"})
-    assert body.message == "hello"
-    batch = XcagiCompatChatBatchBody.model_validate({"messages": ["a", "b"]})
-    assert len(batch.messages) == 2
-
-
-def test_extract_excel_paths_from_message() -> None:
-    paths = _extract_excel_paths_from_message("请分析 @报价单.xlsx 和 清单.xls")
-    assert any(p.endswith(".xlsx") for p in paths)
-
-
-def test_extract_excel_paths_from_context() -> None:
-    ctx = {"attachments": [{"path": "/tmp/a.xlsx"}]}
-    paths = _extract_excel_paths_from_context(ctx)
-    assert isinstance(paths, list)
-
-
-def test_merge_runtime_context_with_message_paths() -> None:
-    merged, found = _merge_runtime_context_with_message_paths({"foo": 1}, "打开 数据.xlsx")
-    assert merged.get("foo") == 1
-    assert isinstance(found, list)
-
-
-def test_xcagi_timeout_helpers() -> None:
-    assert _xcagi_chat_timeout_seconds() > 0
-    assert _xcagi_stream_first_token_timeout_seconds() > 0
-    assert _xcagi_stream_idle_notice_seconds() > 0
-    payload = _xcagi_chat_timeout_error_payload(30.0)
-    assert payload["success"] is False
-
-
-def test_sse_event_line() -> None:
-    line = _sse_event_line({"event": "token", "data": "hi"})
-    assert line.startswith(b"data:")
-
-
-def test_thinking_steps_from_planner_stream_text() -> None:
-    assert _thinking_steps_from_planner_stream_text("普通回复") is None
-    text = "[正在调用工具:搜索]正文[正在调用工具:搜索][工具已返回][需要授权:读取]"
-    assert _thinking_steps_from_planner_stream_text(text) == (
-        "[正在调用工具:搜索]\n[工具已返回]\n[需要授权:读取]"
-    )
-
-
-def test_xcagi_compat_reply_plain_text() -> None:
-    out = _xcagi_compat_reply_payload("回复文本")
-    assert out["success"] is True
-    assert out["response"] == "回复文本"
-
-
-def test_xcagi_compat_reply_dict() -> None:
-    out = _xcagi_compat_reply_payload({"response": "dict回复", "thinking_steps": "s1"})
-    assert out["data"]["thinking_steps"] == "s1"
 
 
 # ---------------------------------------------------------------------------

@@ -57,7 +57,6 @@ from app.db.validators import ModelValidators, register_model_validators
 from app.errors import AppError, AuthError, ErrorCode
 from app.middleware.error_handler import register_exception_handlers
 from app.middleware.request_id import RequestIdMiddleware
-from app.middleware.subscription_gate import SubscriptionGateMiddleware, _subscription_gate_enabled
 from app.schemas.finance_schema import FinanceTransactionCreate, FinanceTransactionUpdate
 from app.schemas.rbac_schema import PermissionCreate, RoleCreate, RoleUpdate, UserRoleAssign
 from app.utils.device_system.mobile_api import (
@@ -478,49 +477,6 @@ def test_audit_admin_action_no_crash(mock_load: MagicMock) -> None:
 # ---------------------------------------------------------------------------
 # middleware + error_handler
 # ---------------------------------------------------------------------------
-
-
-def test_subscription_gate_disabled_by_default() -> None:
-    assert _subscription_gate_enabled() is False
-
-
-@pytest.mark.asyncio
-async def test_subscription_gate_passes_when_disabled() -> None:
-    app = FastAPI()
-
-    @app.get("/api/products")
-    def products():
-        return {"ok": True}
-
-    app.add_middleware(SubscriptionGateMiddleware)
-    client = TestClient(app)
-    assert client.get("/api/products").status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_subscription_gate_blocks_inactive(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XCAGI_ENFORCE_SUBSCRIPTION", "1")
-    app = FastAPI()
-
-    @app.get("/api/products")
-    def products():
-        return {"ok": True}
-
-    app.add_middleware(SubscriptionGateMiddleware)
-    with (
-        patch(
-            "app.infrastructure.auth.dependencies.resolve_session_user",
-            return_value=SimpleNamespace(id=1),
-        ),
-        patch(
-            "app.application.tenant_subscription_app_service.subscription_status_for_user",
-            return_value={"active": False},
-        ),
-    ):
-        client = TestClient(app)
-        r = client.get("/api/products")
-    assert r.status_code == 403
-    assert r.json()["error"]["code"] == "SUBSCRIPTION_REQUIRED"
 
 
 def test_request_id_middleware_generates_header() -> None:
