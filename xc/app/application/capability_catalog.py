@@ -17,6 +17,10 @@ from threading import Lock
 from typing import Any
 
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, build_tool_specs_v2
+from app.application.capability_search_terms import (
+    ACTION_CONCEPTS as _ACTION_CONCEPTS,
+    DOMAIN_CONCEPTS as _DOMAIN_CONCEPTS,
+)
 from app.application.workflow.tool_profile import RETIRED_PLANNER_TOOLS
 from app.domain.dataset_rag.vector_similarity import cosine_similarity
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -702,39 +706,6 @@ _GENERIC = frozenset({"查询", "统计", "查看", "请问", "一下", "多少"
 _QUERY_WRAPPERS = re.compile(r"请问|麻烦|帮我|给我|查一下|看一下|查询一下|查看一下|有多少|有几个|有几家|是多少")
 
 
-# Business concepts are search vocabulary, not registered actions or permissions.
-_DOMAIN_CONCEPTS = (
-    ("库存", "存货", "仓里", "仓储", "仓库", "余量", "现货", "缺货", "inventory", "stock", "warehouse"),
-    ("商品", "产品", "货品", "物料", "sku", "product", "goods", "material"),
-    ("采购", "进货", "采买", "补货", "purchase", "procurement", "replenishment"),
-    ("销售", "卖出", "销货", "sales", "sell"),
-    ("交付", "履约", "客户上线", "客户实施", "delivery", "fulfillment", "onboarding"),
-    ("出货", "发货", "寄出", "运单", "物流", "shipment", "shipping", "logistics"),
-    ("客户", "客商", "买家", "customer", "client"),
-    ("供应商", "供货商", "vendor", "supplier"),
-    ("考勤", "出勤", "缺勤", "迟到", "打卡", "attendance", "timekeeping"),
-    ("薪资", "工资", "薪酬", "payroll", "salary", "wage"),
-    ("排班", "班次", "轮班", "shift", "roster", "schedule"),
-    ("对账", "账单", "账务核对", "reconciliation", "statement"),
-    ("发票", "开票", "票据", "invoice", "billing"),
-    ("售后", "维修工单", "客诉", "after-sales", "support_ticket"),
-    ("市场", "商店", "商城", "上架", "market", "marketplace", "store"),
-    ("员工", "同事", "人员", "岗位", "employee", "staff", "personnel"),
-    ("文档", "文件", "报告", "document", "report", "file"),
-    ("表格", "工作簿", "电子表格", "excel", "spreadsheet", "workbook"),
-    ("预订", "预约", "订房", "booking", "reservation"),
-)
-_ACTION_CONCEPTS = (
-    ("查询", "查看", "查找", "读取", "看看", "检索", "read", "query", "get", "list", "search"),
-    ("统计", "总览", "汇总", "合计", "多少", "几个", "几件", "overview", "count", "total", "aggregate"),
-    ("新建", "新增", "创建", "录入", "登记", "create", "add", "register"),
-    ("修改", "更新", "调整", "更正", "update", "edit", "correct"),
-    ("导出", "下载", "export", "download"),
-    ("导入", "上传", "import", "upload"),
-    ("核验", "核对", "校验", "复核", "verify", "validate", "check"),
-)
-
-
 def _concept_ids(text: str, groups: tuple[tuple[str, ...], ...]) -> set[int]:
     words = set(re.findall(r"[a-z0-9]+", text))
     words |= {w[:-1] for w in tuple(words) if len(w) > 3 and w.endswith("s")}
@@ -788,8 +759,11 @@ def capability_search_score(
         return 0
     if query == identity:
         return 1000
+    lead = _concept_ids(query, _DOMAIN_CONCEPTS) & _concept_ids(identity, _DOMAIN_CONCEPTS)
+    steps = _concept_ids(query, _ACTION_CONCEPTS) & _concept_ids(identity, _ACTION_CONCEPTS) if lead else set()
+    boost = 200 + 24 * len(lead) + 12 * len(steps) if lead else 0
     if query in text:
-        return 100 + len(query)
+        return min(999, 100 + len(query) + boost)
     content = _QUERY_WRAPPERS.sub(" ", query)
     terms = _terms(content) or _terms(query)
     matches = {term for term in terms if term in text}
@@ -797,11 +771,12 @@ def capability_search_score(
     if not matches and not domains:
         return 0
     actions = _concept_ids(query, _ACTION_CONCEPTS) & _concept_ids(text, _ACTION_CONCEPTS)
+    lexical = min(60, 10 * len(matches) + sum(len(term) for term in matches))
+    # An action identity in the requested domain outranks incidental description mentions.
+    if boost:
+        return min(999, boost + lexical)
     # Action concepts alone cannot turn an unrelated domain into a match.
-    return min(
-        99, 10 * len(matches) + sum(len(term) for term in matches)
-        + 24 * len(domains) + 6 * len(actions),
-    )
+    return min(99, lexical + 24 * len(domains) + 6 * len(actions))
 
 
 # Cache immutable descriptor vectors only; never cache task queries or authority.
