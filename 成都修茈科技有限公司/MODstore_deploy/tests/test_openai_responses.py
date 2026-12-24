@@ -752,14 +752,22 @@ async def test_account_overdue_releases_original_request(
         ),
     ],
 )
-async def test_unverified_403_remains_unresolved(billed, db, error_body, headers):
+async def test_gateway_403_releases_hold_and_lands_failed(billed, db, error_body, headers):
+    """Upstream HTTP 403 is a pre-generation refusal: refund hold and reach terminal failed."""
     billed.update(status=403, error_body=error_body, headers=headers)
-    with pytest.raises(HTTPException) as error:
-        await billed["call"]()
-    assert error.value.status_code == 409
-    assert await _request_state(db) == {"client_request_id": KEY, "state": "settling"}
-    billed["wallet"].release.assert_not_awaited()
+    result = await billed["call"]()
+    assert result.status_code == 403
+    detail = json.loads(result.body)["detail"]
+    assert detail["code"] == ledger.UPSTREAM_REFUSED and detail["retry_safe"] is True
+    billed["wallet"].release.assert_awaited_once()
     billed["wallet"].settle.assert_not_awaited()
+    assert len(billed["requests"]) == 1
+    assert db.query(LlmCallLog).count() == 0
+    assert await _request_state(db) == {
+        "client_request_id": KEY,
+        "state": "failed",
+        "retry_safe": True,
+    }
 
 
 async def test_byok_throttle_cannot_block_the_platform_route(billed, db, monkeypatch):

@@ -166,7 +166,9 @@ def _identity(response: Any, expected: str, response_id: str | None = None) -> s
 def _replay(receipt: dict[str, Any]) -> JSONResponse | StreamingResponse:
     headers = {**receipt["headers"], "X-XCMax-Request-Replayed": "true"}
     if receipt.get("rejection"):
-        return _rejection_response(receipt["rejection"]["code"], headers)
+        return _rejection_response(
+            receipt["rejection"]["code"], headers, receipt["rejection"].get("upstream_status")
+        )
     wire = receipt["wire"]
     if wire.get("events") is not None:
         return StreamingResponse(
@@ -177,7 +179,22 @@ def _replay(receipt: dict[str, Any]) -> JSONResponse | StreamingResponse:
     return JSONResponse(wire["response"], headers=headers)
 
 
-def _rejection_response(code: str, headers: dict[str, str] | None = None) -> JSONResponse:
+def _rejection_response(
+    code: str, headers: dict[str, str] | None = None, upstream_status: Any = None
+) -> JSONResponse:
+    if code == ledger.UPSTREAM_REFUSED:
+        status = upstream_status if upstream_status in {401, 403, 404, 422} else 403
+        return JSONResponse(
+            {
+                "detail": {
+                    "code": code,
+                    "message": "上游模型拒绝了本次请求，预授权已释放。",
+                    "retry_safe": True,
+                }
+            },
+            status_code=status,
+            headers=headers,
+        )
     if code == ledger.UPSTREAM_ACCOUNT_OVERDUE:
         return JSONResponse(
             {"detail": {"code": code, "message": "供应商账号欠费", "retry_safe": True}},
@@ -210,13 +227,15 @@ def _account_overdue(detail: Any) -> bool:
     message = detail.get("message")
     if message == "AccountOverdueError":
         return True
+    if isinstance(message, str) and "account has an overdue balance" in message.casefold():
+        return True
     # The LiteLLM permission adapter can serialize the original provider JSON
     # into its message. Require the exact upstream error code, not a substring.
     if isinstance(message, str) and message.startswith("litellm.PermissionDeniedError:"):
         start = message.find("{")
         if start >= 0:
             try:
-                wrapped = json.loads(message[start:])
+                wrapped, _ = json.JSONDecoder().raw_decode(message, start)
             except ValueError:
                 return False
             if isinstance(wrapped, dict):
@@ -227,16 +246,46 @@ def _account_overdue(detail: Any) -> bool:
     return False
 
 
-def _confirmed_rejection(error: APIStatusError, upstream_vendor: str) -> str | None:
-    body = error.body if isinstance(error.body, dict) else {}
-    detail = body.get("error", body)
-    if error.status_code == 403 and _account_overdue(detail):
+def _error_payload(error: Exception) -> tuple[int | None, Any]:
+    status = getattr(error, "status_code", None)
+    if type(status) is not int:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    if type(status) is not int:
+        status = None
+    body = error.body if isinstance(error, APIStatusError) else getattr(error, "body", None)
+    if not isinstance(body, dict):
+        for text in (str(error), str(getattr(error, "message", "") or "")):
+            start = text.find("{")
+            if start >= 0:
+                try:
+                    decoded, _ = json.JSONDecoder().raw_decode(text, start)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(decoded, dict):
+                    body = decoded
+                    break
+    if isinstance(body, dict):
+        return status, body.get("error", body)
+    return status, {"message": str(getattr(error, "message", None) or error)}
+
+
+def _error_counters(error: Exception) -> dict[str, str]:
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    return {
+        name: headers[name]
+        for name in ("x-litellm-attempted-retries", "x-litellm-attempted-fallbacks")
+        if name in headers
+    }
+
+
+def _confirmed_rejection(status: int | None, detail: Any, upstream_vendor: str) -> str | None:
+    if status == 403 and _account_overdue(detail):
         return ledger.UPSTREAM_ACCOUNT_OVERDUE
     message = detail.get("message") if isinstance(detail, dict) else None
     if not isinstance(message, str):
         return None
     vendor = upstream_vendor.casefold()
-    if error.status_code == 402:
+    if status == 402:
         # Only a provider refusal before generation. A platform wallet 402 is final.
         prefix = "litellm.PaymentRequiredError: AnthropicException - "
         if message.startswith(prefix):
@@ -255,7 +304,7 @@ def _confirmed_rejection(error: APIStatusError, upstream_vendor: str) -> str | N
         ):
             return _QUOTA_REJECTED
         return None
-    if error.status_code == 400 and vendor == "moonshot":
+    if status == 400 and vendor == "moonshot":
         # LiteLLM may forward the Kimi error object or wrap it in its adapter message.
         prefix = "litellm.BadRequestError: OpenAIException - "
         if message.startswith(prefix):
@@ -270,7 +319,7 @@ def _confirmed_rejection(error: APIStatusError, upstream_vendor: str) -> str | N
             and message == "Your request exceeded k3-256k model token limit: 262144"
         ):
             return _INPUT_LIMIT
-    if error.status_code != 429 or not isinstance(message, str):
+    if status != 429 or not isinstance(message, str):
         return None
     if vendor in {"xiaomi", "xiaomi_mimo"}:
         if message.casefold().strip() in {
@@ -312,7 +361,7 @@ async def run_billed_responses(
     digest = ledger.request_digest({"operation": "responses", "payload": body})
     uid = int(user.id)
     state = ledger.existing_state(db, uid, key, digest)
-    if state in {"completed", "settling"}:
+    if state in {"completed", "settling", "receipt_missing"}:
         replay = ledger.completed_receipt(db, uid, key, digest)
         receipt = (
             replay[1]
@@ -323,6 +372,7 @@ async def run_billed_responses(
         )
         if isinstance(receipt, dict) and receipt.get("operation") == "responses":
             return _replay(receipt)
+        state = ledger.existing_state(db, uid, key, digest)
     if state in {"conflict", "completed", "settling", "processing", "receipt_missing"}:
         raise _error(
             "CODEX_REQUEST_UNRESOLVED",
@@ -495,12 +545,45 @@ async def run_billed_responses(
                     model,
                     request_id,
                 )
-            except HTTPException as exc:
-                if exc.status_code in {400, 401, 402, 403, 422, 429}:
+            except (Exception, asyncio.CancelledError) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code in {
+                    400,
+                    401,
+                    402,
+                    403,
+                    422,
+                    429,
+                }:
                     ledger.confirmed_no_charge(db, row)
                     ledger.finish(db, row, None)
                     raise
+                with anyio.CancelScope(shield=True):
+                    ledger.record_pending_hold(
+                        db,
+                        row,
+                        {
+                            "hold_no": "",
+                            "request_id": request_id,
+                            "provider": provider,
+                            "model": model,
+                            "enabled": True,
+                            "pre_dispatch": True,
+                        },
+                    )
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise unresolved() from None
+        ledger.record_pending_hold(
+            db,
+            row,
+            {
+                "hold_no": hold.hold_no,
+                "request_id": request_id,
+                "provider": provider,
+                "model": model,
+                "enabled": hold.enabled,
+            },
+        )
         transport = ResponsesTransport(route, timeout)
         deadline = asyncio.get_running_loop().time() + timeout
         body.update(
@@ -520,23 +603,31 @@ async def run_billed_responses(
         try:
             async with asyncio.timeout(timeout):
                 await transport.open(body)
-        except APIStatusError as exc:
-            rejection_code = _confirmed_rejection(exc, runtime["upstream_vendor"])
-            counters = {
-                name: exc.response.headers[name]
-                for name in (
-                    "x-litellm-attempted-retries",
-                    "x-litellm-attempted-fallbacks",
+        except Exception as exc:
+            status, detail = _error_payload(exc)
+            rejection_code = _confirmed_rejection(status, detail, runtime["upstream_vendor"])
+            counters = _error_counters(exc)
+            billable_hold_ok = byok or hold.enabled
+            verified_named = (
+                transport.attempts == 1
+                and not transport.denied
+                and not (
+                    (provider == "litellm" or counters) and not gateway_single_attempt(counters)
                 )
-                if name in exc.response.headers
-            }
-            if (
-                transport.attempts != 1
-                or transport.denied
-                or ((provider == "litellm" or counters) and not gateway_single_attempt(counters))
-                or (not byok and not hold.enabled)
-                or rejection_code is None
-            ):
+                and billable_hold_ok
+            )
+            pre_generation_4xx = (
+                status in {401, 403, 404, 422} and transport.attempts == 1 and not transport.denied
+            )
+            if rejection_code is not None and verified_named:
+                pass
+            elif pre_generation_4xx:
+                rejection_code = ledger.UPSTREAM_REFUSED
+            else:
+                if not isinstance(exc, _ERRORS):
+                    if is_throttled(exc):
+                        concurrency.report_throttled(db, model_key, retry_after_seconds(exc))
+                    raise unresolved() from None
                 raise
             receipt = {
                 "operation": "responses",
@@ -551,6 +642,11 @@ async def run_billed_responses(
                     "code": rejection_code,
                     "response_model": runtime["response_model"],
                     "billing_status": "byok" if byok else "released",
+                    **(
+                        {"upstream_status": status}
+                        if rejection_code == ledger.UPSTREAM_REFUSED
+                        else {}
+                    ),
                 },
             }
             # Persist the refusal before the wallet operation so a later
@@ -563,7 +659,7 @@ async def run_billed_responses(
                     ):
                         await wallet.release(auth, hold, rejection_code, request_id)
                 complete_receipt(db, row, receipt)
-            return _rejection_response(rejection_code)
+            return _rejection_response(rejection_code, upstream_status=status)
         source = transport.source
         headers = transport.headers
         if body.get("stream"):

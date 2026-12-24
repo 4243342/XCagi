@@ -1480,16 +1480,15 @@ async def llm_chat_request_state(
     if not ledger.KEY_PATTERN.fullmatch(client_request_id):
         raise _chat_endpoint_facade.HTTPException(400, "请求键无效")
     state = ledger.lookup(db, int(user.id), client_request_id, _chat_total_deadline_s())
-    if state == "settling":
-        recovered = await recover_receipt(
+    if state in {"settling", "receipt_missing"}:
+        await recover_receipt(
             db,
             int(user.id),
             client_request_id,
             _facade().authorization_header(request),
             request=request,
         )
-        if recovered is not None:
-            state = ledger.lookup(db, int(user.id), client_request_id, _chat_total_deadline_s())
+        state = ledger.lookup(db, int(user.id), client_request_id, _chat_total_deadline_s())
     return response_request_state(db, int(user.id), client_request_id, state)
 
 

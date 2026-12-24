@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from modstore_server.db.llm_chat import LlmClientRequest
 
 UPSTREAM_ACCOUNT_OVERDUE = "CODEX_UPSTREAM_ACCOUNT_OVERDUE"
+UPSTREAM_REFUSED = "CODEX_UPSTREAM_REFUSED"
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{8,128}")
 _STALE_GRACE_S = 60.0
 # A settling row without a saved wallet draft may have already incurred an
@@ -209,6 +210,43 @@ def finish_released_rejection(db: Session, row: LlmClientRequest, receipt: dict[
     row.done_json = None
     row.updated_at = datetime.now(UTC)
     db.commit()
+
+
+def record_pending_hold(db: Session, row: LlmClientRequest, pending: dict[str, Any]) -> None:
+    """Persist the wallet hold identity before model dispatch; never a terminal receipt."""
+    row = _lock_owned_attempt(db, row)
+    if row.state != "settling":
+        db.rollback()
+        raise HTTPException(409, "原模型请求已结束")
+    row.done_json = json.dumps({"pending_hold": pending}, ensure_ascii=False)
+    db.commit()
+
+
+def finish_released_attempt(
+    db: Session,
+    user_id: int,
+    client_request_id: str,
+    *,
+    attempts: int,
+    expected_done: str | None,
+    expected_updated_at: datetime,
+) -> bool:
+    """Atomically fail an unchanged unsettled attempt only after its hold was verified released."""
+    row = lock_request(db, user_id, client_request_id)
+    if (
+        row is None
+        or row.state != "settling"
+        or row.attempts != attempts
+        or row.done_json != expected_done
+        or row.updated_at != expected_updated_at
+    ):
+        db.rollback()
+        return False
+    row.state = "failed"
+    row.done_json = None
+    row.updated_at = datetime.now(UTC)
+    db.commit()
+    return True
 
 
 def prepare_settlement(db: Session, row: LlmClientRequest, receipt: dict[str, Any]) -> None:
