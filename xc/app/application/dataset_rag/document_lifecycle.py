@@ -8,9 +8,11 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from app.application.dataset_rag import document_readback
+from app.application.dataset_rag import document_readback, grid_sidecar
 from app.application.dataset_rag.access_policy import (
     DATASET_READ_PERMISSION as DATASET_READ_PERMISSION,
+)
+from app.application.dataset_rag.access_policy import (
     DATASET_WRITE_PERMISSION,
     _coerce_access_context,
     _ensure_dataset_permission,
@@ -21,10 +23,12 @@ from app.application.dataset_rag.chunk_context import section_metadata_batch
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
     document_object_visible,
-    document_read_filter as document_read_filter,
     document_replacement_denial,
     document_visible_to,
     normalize_document_acl,
+)
+from app.application.dataset_rag.document_acl import (
+    document_read_filter as document_read_filter,
 )
 from app.application.dataset_rag.document_parser import DocumentParser, persist_chunk_config
 from app.application.dataset_rag.document_readback import (
@@ -38,12 +42,16 @@ from app.application.dataset_rag.models import (
     DatasetDocument,
     _clean_key,
     _DatasetState,
-    _document_text_locked as _document_text_locked,
-    _resolve_document_for_version as _resolve_document_for_version,
     _resolve_document_version,
     _stable_document_id,
     _utc_now_iso,
     chunk_key,
+)
+from app.application.dataset_rag.models import (
+    _document_text_locked as _document_text_locked,
+)
+from app.application.dataset_rag.models import (
+    _resolve_document_for_version as _resolve_document_for_version,
 )
 from app.application.dataset_rag.repository import (
     DatasetRepository,
@@ -195,7 +203,7 @@ class DocumentLifecycle:
                 AUTHORITY_KEY
             ):
                 return {"success": False, "error_code": "dataset_source_authority_unavailable"}
-        grid_payload: dict[str, Any] | None = None
+        grid_src = None
         try:
             if text.strip():
                 extracted_text = text if expected_content_hash is not None else text.strip()
@@ -212,8 +220,7 @@ class DocumentLifecycle:
                     )
                 source_label = source.strip() or path.name
                 base_metadata.setdefault("file_path", str(path))
-                if path.suffix.lower() in {".xlsx", ".xls"}:
-                    grid_payload = self._parser.extract_spreadsheet_grid(admitted)
+                grid_src = admitted
             else:
                 raise ValueError("text or file_path is required")
             if not extracted_text.strip():
@@ -476,26 +483,7 @@ class DocumentLifecycle:
                             "success": False,
                             "error_code": "dataset_version_text_integrity_unavailable",
                         }
-                document.metadata.pop("grid_file", None)
-                if grid_payload and grid_payload.get("sheets"):
-                    try:
-                        base_dir = self._repository.storage_path.parent.resolve()
-                        rel_grid = f"grids/{dataset_key}/{doc_id}.json"
-                        grid_path = (base_dir / rel_grid).resolve()
-                        if grid_path.is_relative_to(base_dir):
-                            grid_path.parent.mkdir(parents=True, exist_ok=True)
-                            tmp_grid = grid_path.with_suffix(".json.tmp")
-                            tmp_grid.write_text(
-                                json.dumps(grid_payload, ensure_ascii=False, separators=(",", ":")),
-                                encoding="utf-8",
-                            )
-                            tmp_grid.replace(grid_path)
-                            document.metadata["grid_file"] = rel_grid
-                            document.metadata["sheet_names"] = [
-                                s["name"] for s in grid_payload["sheets"]
-                            ]
-                    except OSError:
-                        logger.warning("failed to persist spreadsheet grid sidecar", exc_info=True)
+                grid_sidecar.set_doc_grid(self._parser, grid_src, self._repository.storage_path, dataset_key, doc_id, document.metadata)
                 state.elt_deletions.pop(doc_id, None)
                 state.documents[doc_id] = document
                 state.chunks = [
@@ -681,13 +669,7 @@ class DocumentLifecycle:
                 self._vector._refresh_index_metadata(state)
                 self._repository._persist_locked()
                 persisted = True
-                try:
-                    base_dir = self._repository.storage_path.parent.resolve()
-                    grid_path = (base_dir / "grids" / dataset_key / f"{doc_key}.json").resolve()
-                    if grid_path.is_relative_to(base_dir) and grid_path.is_file():
-                        grid_path.unlink()
-                except OSError:
-                    pass
+                grid_sidecar.delete_grid_sidecar(self._repository.storage_path, dataset_key, doc_key)
             finally:
                 if not persisted:
                     # Even if atomic replace succeeded before the error, only a
