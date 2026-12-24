@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复子任务终态记忆回写污染用户主聊天窗口的问题：被委派的子任务继承了父任务的 `session_id`，此前终态记忆回写会把子任务的一对 `user/assistant`（内容为原始请求与「子任务交付已由原 SQL 与独立业务证据核验」回执文案）追加到用户聊天会话末尾，覆盖在真实回复之下；现在只有无 `parent_run_id` 的根任务才向用户对话写对话记录，子任务的终态记忆候选学习（MemoryV2）照常保留。
 - 修复小C成功完成委派并拿到员工核验后的答案却被外层收尾误判 `binding_conflict` 的问题：子任务回执投影进父任务 `tool_calls` 的条目（`xiaox_child_receipt`/`codex_child_receipt`）是只读展示副本（首次投影时子工具可能仍在 `running` 且刻意保持不可变），不属于本任务本地未结清工具调用；成功终态活跃性检查不再用这类展示副本拦截 `completed`，本地真实仍在运行的工具调用与步骤照旧拒绝成功终态。
 - 修复小C委派具名员工时因未先发布工具契约收到 `contract_not_published` 后误以为员工包未安装而放弃：小C委派指令明确先单独调用 `capability_describe(tool_id="employee", action="execute")` 等返回成功后再调 `execute_action`，不要同轮并行；同时 `contract_not_published` 回执说明改为明确「不代表员工包未安装」，指引先 `capability_describe` 后重试（前置拒绝零业务副作用与 fail-closed 校验保持不变）。
 - 强化小C本体（非内层被委派员工）的执行指令：用户点名要求某个具名 AI 员工（如「XC智能会计」）回答或干活时，必须立即通过 `employee.execute` 实际委派，不得只写目标声明或方案预告就结束，也不得冒充该员工代答；内层员工运行时仍使用原指令，不会收到委派指令而自我委派。
