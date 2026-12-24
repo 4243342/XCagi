@@ -267,13 +267,22 @@ def test_prerequisites_use_original_sources_and_cyclic_dependencies_are_not_exec
     raw = report()
     prerequisite = {**raw["explicit_goals"][0], "goal_id": "P1", "text": "先读取原记录", "reason": "原目标需要读取现状"}
     raw["implicit_prerequisites"] = [prerequisite]
-    rejected = evaluate_complexity(raw, contract())
-    assert rejected["strategy"] == "safe_pause" and rejected["reasons"] == ["prerequisite_goal_not_declared"]
-    prerequisite["goal_id"] = "g1"
+    accepted = evaluate_complexity(raw, contract())
+    assert accepted["level"] == "C2" and accepted["status"] == "assessed"
+    raw["implicit_prerequisites"][0]["source_excerpt"] = "没有授权的新目标"
+    assert evaluate_complexity(raw, contract())["level"] is None
+    raw["implicit_prerequisites"][0]["source_excerpt"] = raw["explicit_goals"][0]["source_excerpt"]
+    raw["implicit_prerequisites"][0]["goal_id"] = "g1"
     assert evaluate_complexity(raw, contract())["level"] == "C2"
     raw["explicit_goals"].append({**raw["explicit_goals"][0], "goal_id": "g2"})
     raw["dependency_edges"] = [{"before": "g1", "after": "g2"}, {"before": "g2", "after": "g1"}]
     assert evaluate_complexity(raw, contract())["status"] == "unknown"
+
+
+def test_non_persistent_goal_paraphrase_is_not_a_quote_claim():
+    raw = report()
+    raw["persistent_goal"]["evidence"] = ["用户只要求一次具体操作"]
+    assert evaluate_complexity(raw, contract())["status"] == "assessed"
 
 
 def test_history_is_context_and_cannot_approve_new_execution_goals():

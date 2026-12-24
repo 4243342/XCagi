@@ -1750,6 +1750,7 @@ async def run_xiaox_agent(
                         if direct:
                             from app.domain.conversation.services.chat_tool_intent import (
                                 is_honest_unavailable_reply,
+                                looks_like_raw_sql,
                                 requires_host_tool_evidence,
                             )
 
@@ -1757,6 +1758,13 @@ async def run_xiaox_agent(
                                 row.get("read_only") is True and receipt_read_complete(row) for row in rows
                             )
                             needs_evidence = not rows and requires_host_tool_evidence(task)
+                            if needs_evidence and looks_like_raw_sql(task):
+                                result.update(
+                                    error_code="raw_sql_refused",
+                                    error="当前不开放原始 SQL 执行，已拒绝。",
+                                    output="当前不开放原始 SQL 执行或删除数据表；请改用受控业务能力。",
+                                )
+                                break
                             if (needs_evidence or missing_word) and reserve_retry(evidence=True):
                                 from app.infrastructure.xiaox.tool_schemas import WORD_DRAFT_HINT
                                 texts.clear()

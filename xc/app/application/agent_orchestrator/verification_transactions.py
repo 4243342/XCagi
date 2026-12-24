@@ -46,7 +46,9 @@ from app.db.models import (
 from app.domain.shared_services.purchase_service import purchase_execution_number
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-SALES_ACTIONS = frozenset({"confirm", "cancel", "deliver", "invoice", "payment", "credit_note"})
+SALES_ACTIONS = frozenset(
+    {"create_order", "confirm", "cancel", "deliver", "invoice", "payment", "credit_note"}
+)
 
 
 def _decimal(value: Any) -> Decimal:
@@ -441,7 +443,71 @@ def _accounting(db, tenant, order, step, data, before):
     }
 
 
+def verify_sales_creation(step, call, output: dict, context: dict) -> dict:
+    from app.db.models.product import Product
+    from app.db.models.sales import SalesOrderItem
+
+    source = "sales_sql"
+    data = output.get("data")
+    if not isinstance(data, dict) or type(data.get("id")) is not int or data["id"] <= 0:
+        return _report("inconclusive", "result_sales_identity_missing", source)
+    params = step.params
+    items = params.get("items")
+    if not isinstance(items, list) or not items:
+        return _report("failed", "result_sales_effect_mismatch", source)
+    with sales_read_scope(context, step.action) as (db, tenant):
+        order = db.scalar(
+            select(SalesOrder).where(SalesOrder.tenant_id == tenant, SalesOrder.id == data["id"])
+        )
+        if order is None:
+            return _report("inconclusive", "sales_order_not_visible", source)
+        for key in ("id", "order_no", "customer_name", "state", "status", "invoice_status", "payment_state"):
+            if key in data and str(data[key]) != str(getattr(order, key)):
+                return _report("failed", "result_sales_effect_mismatch", source)
+        if params.get("customer_name") and order.customer_name != str(params["customer_name"]).strip():
+            return _report("failed", "result_sales_effect_mismatch", source)
+        rows = (
+            db.query(SalesOrderItem)
+            .filter(SalesOrderItem.tenant_id == tenant, SalesOrderItem.order_id == order.id)
+            .order_by(SalesOrderItem.id)
+            .all()
+        )
+        if len(rows) != len(items):
+            return _report("failed", "result_sales_effect_mismatch", source)
+        product_ids = [row.product_id for row in rows if row.product_id]
+        products = {
+            product.id: product
+            for product in db.query(Product).filter(
+                Product.tenant_id == tenant, Product.id.in_(product_ids)
+            )
+        } if product_ids else {}
+        for expected, actual in zip(items, rows):
+            if not isinstance(expected, dict):
+                return _report("failed", "result_sales_effect_mismatch", source)
+            if _decimal(actual.quantity) != _decimal(expected.get("quantity")):
+                return _report("failed", "result_sales_effect_mismatch", source)
+            if expected.get("unit_price") is not None and _decimal(actual.unit_price) != _decimal(
+                expected["unit_price"]
+            ):
+                return _report("failed", "result_sales_effect_mismatch", source)
+            model_number = str(expected.get("model_number") or expected.get("product_code") or "").strip()
+            if model_number:
+                product = products.get(actual.product_id)
+                if product is None or str(product.model_number or "").strip() != model_number:
+                    return _report("failed", "result_sales_effect_mismatch", source)
+        return _report(
+            "verified",
+            "result_verified",
+            source,
+            tenant_id=str(tenant),
+            order_id=order.id,
+            order_no=order.order_no,
+        )
+
+
 def verify_sales_result(step, call, output: dict, context: dict) -> dict:
+    if step.action == "create_order":
+        return verify_sales_creation(step, call, output, context)
     before = (call.metadata.get("verification_contract") or {}).get("authority_baseline") or {}
     if before.get("status") != "observed":
         return _report("inconclusive", "sales_baseline_unavailable", "sales_sql")

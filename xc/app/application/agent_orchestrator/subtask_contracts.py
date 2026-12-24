@@ -294,7 +294,10 @@ def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 
     calls = (parent.metadata.get("xiaox_runtime") or {}).get("calls") or {}
-    aliases: dict[str, list] | None = None
+    aliases: dict[str, list] = {}
+    for row in calls.values():
+        if isinstance(key := row.get("child_task_id"), str):
+            aliases.setdefault(key, []).append(row)
     total = 0
     for child_id in parent.metadata.get("child_results") or {}:
         child = read_run(child_id)
@@ -302,20 +305,22 @@ def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int
             raise SubtaskContractError("subtask_budget_unknown", "原子任务预算缺少可核对回执")
         contract = validate_contract(child.metadata[CONTRACT_KEY])
         spent = recorded_budget_units(child.metadata, "ai_cost_units_total")
-        if child.status in {"completed", "cancelled", "rejected", "failed"} and not (
-            requires_retry_reconciliation(child)
+        matching = aliases.get(contract.task_id, [])
+        settled = any(
+            row.get("state") == "completed" and (row.get("receipt") or {}).get("success") is True
+            for row in matching
+        )
+        if settled or (
+            child.status in {"completed", "cancelled", "rejected", "failed"}
+            and not requires_retry_reconciliation(child)
         ):
             obligation = spent
         elif contract.budget.cost_units is None:
-            raise SubtaskContractError("subtask_budget_unknown", "在途子任务没有明确预算上限")
+            if extract_ai_cost_budget_units(parent.metadata, parent.metadata.get("runtime_context") or {}) is not None:
+                raise SubtaskContractError("subtask_budget_unknown", "在途子任务没有明确预算上限")
+            obligation = spent
         else:
             obligation = max(spent, contract.budget.cost_units)
-        if aliases is None:
-            aliases = {}
-            for row in calls.values():
-                if isinstance(key := row.get("child_task_id"), str):
-                    aliases.setdefault(key, []).append(row)
-        matching = aliases.get(contract.task_id, [])
         accounted = max(
             (recorded_budget_units(row, "accounted_cost_units") for row in matching), default=0
         )

@@ -547,6 +547,53 @@ def _verify_independent_write(
     )
 
 
+def verify_product_creation(step, output: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    from app.application.agent_orchestrator.verification_readback import _report
+    from app.domain.shared_services.auth_service import get_auth_service
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_mod_execution_scope
+    from app.infrastructure.tenant_scope import tenant_scope
+    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
+
+    source = "product_readback"
+    if output.get("success") is not True:
+        return _report("failed", "execution_receipt_not_successful", source)
+    actor = _bound_actor(context)
+    if "product.view" not in get_auth_service().get_user_permissions(actor):
+        return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
+    tenant_text = str(context.get("tenant_id") or "")
+    if not tenant_text.isdecimal() or int(tenant_text) <= 0:
+        return _report("failed", "result_scope_mismatch", "task_scope")
+    tenant = int(tenant_text)
+    token = set_request_active_mod_id("")
+    try:
+        with agent_mod_execution_scope(context.get("_mod_authorization")), tenant_scope(tenant):
+            readback = verify_business_db_write(
+                entity="products",
+                operation="create",
+                payload=dict(step.params),
+                result={key: value for key, value in output.items() if key != "business_verification"},
+            )
+    finally:
+        reset_request_active_mod_id(token)
+    evidence = readback.get("business_verification") or {}
+    if evidence.get("verified") is not True:
+        unavailable = evidence.get("reason") in {"readback_unavailable", "write_result_missing_identity"}
+        return _report(
+            "inconclusive" if unavailable else "failed",
+            "result_source_unavailable" if unavailable else "result_business_state_mismatch",
+            "business_database",
+            **evidence,
+        )
+    return _report(
+        "verified",
+        "result_verified",
+        source,
+        tenant_id=str(tenant),
+        product_id=evidence.get("record_id"),
+        checked_fields=evidence.get("checked_fields") or [],
+    )
+
+
 __all__ = ["verify_business_db_write"]
 
 

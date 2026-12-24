@@ -597,7 +597,7 @@ def verify_independent_result(
         "delete",
     }
     if not (
-        action == ("customers", "create")
+        action in {("customers", "create"), ("products", "create")}
         or catalog_action
         or file_action
         or attachment_read
@@ -857,6 +857,10 @@ def verify_independent_result(
                 from app.application.business_db_write_verification import verify_customer_creation
 
                 return verify_customer_creation(step, output, context)
+        if action == ("products", "create"):
+            from app.application.business_db_write_verification import verify_product_creation
+
+            return verify_product_creation(step, output, context)
         if catalog_action:
             if (
                 not {"product.view", "dataset.read"}

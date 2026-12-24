@@ -194,8 +194,8 @@ def _schema_from_required(required_params: list[str]) -> dict[str, Any]:
 
 
 def _special_permission(tool_id: str, action: str) -> str:
-    if tool_id == "products" and action in {"exists", "query"}:
-        return "product.view"
+    if tool_id == "products":
+        return "product.view" if action in {"exists", "query"} else "product.edit"
     if tool_id == "shipment_records" and action in {"query", "list"}:
         return "shipment.view"
     if tool_id == "shipment_orders" and action in {"generate", "generate_batch"}:
@@ -208,8 +208,6 @@ def _special_permission(tool_id: str, action: str) -> str:
         return "customer.view"
     if tool_id == "customers" and action in {"ensure_exists", "delete", "batch_delete", "clear"}:
         return "customer.edit"
-    if tool_id == "products" and action == "clear":
-        return "product.edit"
     if tool_id == "shipment_records" and action == "clear":
         return "shipment.edit"
     if tool_id in PERMISSION_BARE_PREFIX_TOOLS:

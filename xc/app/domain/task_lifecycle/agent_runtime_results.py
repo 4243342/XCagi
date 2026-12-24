@@ -79,6 +79,17 @@ def classify_runtime_result(
     result.update(
         ok=False, business_completed=False, verified_operations=False, reply_completed=False
     )
+    if result.get("error_code") == "raw_sql_refused":
+        result.update(
+            runtime_status=runtime_status,
+            runtime_completed=runtime_status == "completed",
+            exit_status="blocked",
+            execution_state="blocked",
+            error="当前不开放原始 SQL 执行，已拒绝。",
+            output=str(result.get("output") or "当前不开放原始 SQL 执行或删除数据表。"),
+            goal_response="",
+        )
+        return "blocked"
     if result.get("error_code") == "tool_evidence_missing":
         message = "未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。"
         result.update(
