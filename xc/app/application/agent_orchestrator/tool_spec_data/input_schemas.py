@@ -672,7 +672,27 @@ _SPECIAL_INPUT_SCHEMAS: dict[tuple[str, str], dict[str, Any]] = {
         {
             "unit_name": {"type": "string"},
             "purchase_unit": {"type": "string"},
-            "products": {"type": "array"},
+            "products": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "product_name": {"type": "string"},
+                        "model_number": {"type": "string"},
+                        "quantity_tins": {"type": "number"},
+                        "tin_spec": {"type": "number"},
+                        "spec_per_tin": {"type": "number"},
+                        "spec": {"type": "number"},
+                        "weight_per_unit": {"type": "number"},
+                        "quantity_kg": {"type": "number"},
+                        "quantity": {"type": "number"},
+                        "unit": {"type": "string"},
+                        "quantity_unit": {"type": "string"},
+                        "unit_price": {"type": "number"},
+                    },
+                },
+            },
             "items": {"type": "array"},
             "date": {"type": "string"},
         },

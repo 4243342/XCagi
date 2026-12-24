@@ -1764,6 +1764,7 @@
           "availability": "shared"
         },
         "stock_in": {
+          "description": "产品入库。用户未指定仓库时必须先用 request_input 询问，不得先查询库存流水或猜测仓库；只传 model_number、quantity、warehouse_name。",
           "risk": "high",
           "idempotent": false,
           "required_params": [
@@ -1948,6 +1949,7 @@
           "availability": "shared"
         },
         "create_order": {
+          "description": "创建销售订单。用户没有给出单价或数量时先用 request_input 询问，不得填 0，不要先查询产品或客户档案猜测；明细只传 model_number、quantity、unit_price。",
           "risk": "medium",
           "idempotent": false,
           "required_params": [
@@ -2104,7 +2106,7 @@
       "availability": "shared",
       "actions": {
         "create_transaction": {
-          "description": "登记收入、支出等财务交易。只传用户指定的交易日期。缺省由宿主取当前日期。",
+          "description": "登记收入、支出等财务交易。对方名称直接传 counterparty_name，不要先查询客户档案；只传用户指定的交易日期，缺省由宿主取当前日期；用户未要求的 description 等可选字段不要自动生成。",
           "risk": "high",
           "idempotent": false,
           "required_params": [
@@ -2419,7 +2421,7 @@
       "availability": "shared",
       "actions": {
         "generate": {
-          "description": "生成发货单。按编号发货时明细用 model_number，已给每桶规格用 tin_spec，桶数用 quantity_tins。未给品名时传空 name，由宿主按产品规格和客户价格回读。",
+          "description": "生成发货单。按编号发货时明细用 model_number，已给每桶规格用数字 tin_spec，桶数用 quantity_tins。未给品名时传空 name，由宿主按产品规格和客户价格回读。用户说打印或出发货单时只调用本动作，不要再调用 shipment_orders.print。",
           "risk": "high",
           "idempotent": false,
           "required_params": [

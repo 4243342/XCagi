@@ -33,7 +33,11 @@ def check_spreadsheets(execution: dict[str, Any], assertions: list[dict]) -> tup
         for artifact in execution.get("artifacts", []):
             if artifact.get("artifact_type") != "file":
                 continue
-            content = read_verified_spreadsheet(execution["run_id"], artifact)
+            metadata = artifact.get("metadata") or {}
+            run_id = metadata.get("run_id") if isinstance(metadata, dict) else None
+            content = read_verified_spreadsheet(
+                str(run_id) if isinstance(run_id, str) and run_id else execution["run_id"], artifact
+            )
             workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
             try:
                 if assertion["sheet"] not in workbook.sheetnames:

@@ -87,6 +87,9 @@ def test_spreadsheet_assertion_opens_file_and_checks_business_cells(
     )
     assert check_spreadsheets(execution, [{"sheet": "sales", "cells": {"C99": 1099}}])[0] is False
     assert check_spreadsheets({"run_id": "run_test", "artifacts": []}, assertions)[0] is False
+    child_artifact = store_spreadsheet("run_child", stream.getvalue())
+    nested = {"run_id": "run_parent", "artifacts": [child_artifact]}
+    assert check_spreadsheets(nested, assertions)[0] is accepted
 
 
 @pytest.mark.parametrize(
