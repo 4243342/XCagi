@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复小C委派具名员工时因未先发布工具契约收到 `contract_not_published` 后误以为员工包未安装而放弃：小C委派指令明确先单独调用 `capability_describe(tool_id="employee", action="execute")` 等返回成功后再调 `execute_action`，不要同轮并行；同时 `contract_not_published` 回执说明改为明确「不代表员工包未安装」，指引先 `capability_describe` 后重试（前置拒绝零业务副作用与 fail-closed 校验保持不变）。
 - 强化小C本体（非内层被委派员工）的执行指令：用户点名要求某个具名 AI 员工（如「XC智能会计」）回答或干活时，必须立即通过 `employee.execute` 实际委派，不得只写目标声明或方案预告就结束，也不得冒充该员工代答；内层员工运行时仍使用原指令，不会收到委派指令而自我委派。
 - 修复 `employee.list` 与 `capability_search` 找不到 `XC智能会计` 等纯智能体（agent）型员工的问题：已安装员工发现此前只列出含本地直跑（direct_python）代码的员工包，现对所有已安装、启用且通过当前账号权限与租户/宿主授权校验的员工包一视同仁地列出与检索；包含本地 Python 代码的直跑员工包仍须通过原有的直跑信任校验。
 - 派活给员工时 `employee_id` 除员工包 ID（如 `xc-smart-accountant`）外也支持已安装员工包的精确名称（如「XC智能会计」，重名或已退役名称不猜测）；员工包尚未安装等发生在模型或业务操作之前的确定失败不再被误判为「结果未知需人工对账」，而是如实返回未执行原因与可用员工包提示，小C可据此直接修正参数继续完成派活。

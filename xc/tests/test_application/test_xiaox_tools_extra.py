@@ -265,6 +265,8 @@ def test_chat_surface_goal_instructions_require_named_employee_delegation():
     assert "XC智能会计" in text and "employee" in text
     assert "冒充该员工代答" in text
     assert "目标声明" in text
+    assert "capability_describe" in text and "contract_not_published" in text
+    assert text.index("capability_describe") < text.index("execute_action")
 
 
 def test_employee_surface_goal_instructions_never_delegate_to_self():

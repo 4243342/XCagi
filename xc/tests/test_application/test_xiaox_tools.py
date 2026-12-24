@@ -296,6 +296,44 @@ def test_write_uses_original_approval_and_stable_task_for_repeated_model_calls(b
     assert "approval_grant" not in card
 
 
+def test_employee_execute_describe_then_execute_dispatches_real_child(
+    trusted_actor, monkeypatch, tmp_path
+):
+    setup = _make_bridge(
+        trusted_actor,
+        monkeypatch,
+        tmp_path,
+        kind="write",
+        customer_names=(),
+        extra_permissions=("employee.execute",),
+    )
+    dispatched = []
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", dispatched.append)
+    raw_args = _action_args(
+        "employee",
+        "execute",
+        {"employee_id": "xc-smart-accountant", "task": "小规模纳税人增值税征收率一般是多少？"},
+        call_id="emp-call-1",
+    )
+    missing = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", dict(raw_args))
+    assert missing["error_code"] == "contract_not_published"
+    assert "capability_describe" in missing["message"], missing
+    assert "未安装" in missing["message"], missing
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+    described = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe", {"tool_id": "employee", "action": "execute"}
+    )
+    assert described["success"] is True
+    receipt = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", dict(raw_args))
+    assert receipt.get("error_code") != "contract_not_published", receipt
+    calls = setup.store.get(setup.run.run_id).metadata["calls"]
+    assert calls, receipt
+    call = next(iter(calls.values()))
+    child = setup.store.repository.get(call["child_run_id"])
+    assert child is not None
+
+
 def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(bridge_setup):
     setup = bridge_setup
     args = _create_args()
