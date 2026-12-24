@@ -219,7 +219,6 @@ def verify_forecast(client, oid):
 
 
 def test_crm_requires_host_sdk_and_never_sells_the_api(tmp_path, monkeypatch):
-    from app.infrastructure.mods.index_service import ModIndexDatabase
     from app.infrastructure.mods.manifest import parse_manifest, validate_dependencies
     from app.mod_sdk import crm_workspace, industry_baseline
 
@@ -243,10 +242,3 @@ def test_crm_requires_host_sdk_and_never_sells_the_api(tmp_path, monkeypatch):
 
     monkeypatch.setattr(industry_baseline, "_read_mod_manifest_json", lambda _: raw)
     assert industry_baseline._custom_line_spec(CRM)[1] == []
-    index = ModIndexDatabase(str(tmp_path / "index.sqlite"))
-    assert index.upsert_mod(raw, "crm.xcmod")
-    with index.get_connection() as connection:
-        rows = connection.execute(
-            "SELECT dependency_id, dep_type FROM mod_dependencies WHERE mod_id = ?", (CRM,)
-        ).fetchall()
-    assert dict(rows) == {"xcagi": "core", "host:crm-workspace": "core"}

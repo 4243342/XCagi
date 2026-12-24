@@ -1,4 +1,5 @@
 ## Unreleased
+- 前端与 MOD 旧链减法清理：清退 35 份已有真实测试覆盖或无实质断言的 `*.coverage.test.ts` 补测及 4 个零生产引用的前端工具模块与单测（前端 stub 基线自 40 收紧至 5，保留 CI 门禁与唯一测试）；退役无生产引用的 `app/infrastructure/mods/index_service.py`、`test_mod_index_service.py` 及冗余的 `test_install_resolver_cov.py`，清理 `test_crm_mod_installation.py` 与 `test_enterprise_solution_chain.py` 的旧链引用（保留受 CI 门禁校验的 `install_resolver.py` 与 `test_mod_bundle_lifecycle.py`）。
 - 代码整洁第二批清退：基于生产入口可达性图扫描清退 23 个零生产引用模块（含 7 个闲置安全助手存根、`sales_contract_generator`、`admin_init`、`service_optimizers`、`intent_trainer`/`train_intent`、`auth_decorators`/`security_middleware`、`decorators`/性能配置孤岛、`mod_schema_router` 分库遗留、`error_handling`、`mods/base` 及 `desktop_runtime` 闲置缓存与日志模块）及 19 份专属或失效测试，同步清理 `guard_utils_boundary` 与 `count_raw_sql` 过期条目，净减约 9,700 行代码与测试。
 - 代码整洁与工程门禁收紧：清退 14 个未接入生产调用的闲置后端模块（含 `security_controls`、旧版发货编号模式与预览兜底、发货审单残留、`v1_builtin_nodes` 等）及 8 份仅服务于这些模块或已退役片段的测试，修复 116 处代码规范与导入格式问题，收紧前端覆盖率注水测试基线（46→40）与百余个超长文件行数上限，净减约 4,850 行代码与测试，不改变任何现有功能与接口。
 - 代码整洁清退：删除后端 23 个从未接入生产调用的闲置模块（含未接线的单位换算、价格表与简单合同生成、OCR 适配、发货审计、企业部署拉取及若干旧兼容转发/辅助模块）及仅为这些模块服务的 21 个测试文件，合计净减 6971 行代码与测试，不改变任何现有功能与接口。
