@@ -1179,7 +1179,12 @@ class XiaoxToolBridge:
                 return {
                     **refusal,
                     "error_code": "schema_changed" if digest else "contract_not_published",
-                    "message": "请检索一次当前授权能力的完整契约；本次未执行。",
+                    "message": (
+                        "当前授权能力契约已变化，请重新 capability_describe 获取最新契约；本次未执行。"
+                        if digest
+                        else "工具契约尚未在本任务发布（这不代表员工包未安装或不存在），本次未执行。"
+                        "请先调用 capability_describe(tool_id, action) 并等其返回后，再重试本次调用。"
+                    ),
                     "retryable": False,
                 }
             args["schema_digest"] = digest
