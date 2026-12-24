@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -25,8 +26,9 @@ from app.application.dataset_rag.retrieval_policy import (
 from app.application.dataset_rag.vector_index import VectorIndexService
 from app.infrastructure.rag import HybridRetriever, RetrievedChunk
 from app.infrastructure.rag.citation_tracker import CitationTracker
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-_DEFAULT_MAX_CONTEXT_CHARS = 6000
+_DEFAULT_MAX_CONTEXT_CHARS = 16000
 _MIN_CONTEXT_CHARS = 500
 _MAX_CONTEXT_CHARS = 200_000
 
@@ -79,6 +81,44 @@ def _cited_answer(
     }
 
 
+_TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?</tool_call>|<function=[^>]*>.*?</function>", re.S | re.I)
+
+
+def _clean_llm_answer_text(raw: str) -> str:
+    text = str(raw or "")
+    text = _TOOL_CALL_BLOCK.sub("", text)
+    if "<tool_call>" in text or "<function=" in text:
+        text = text[: min(i for i in (text.find("<tool_call>"), text.find("<function=")) if i >= 0)]
+    return text
+
+
+def _interleave_sources(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按文档轮询混排，防止前 top_k 条被单一文件占满而漏掉对比对象。"""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    order: list[str] = []
+    for row in rows or []:
+        meta = row.get("metadata") or {}
+        key = str(meta.get("document_id") or row.get("source") or meta.get("source") or "")
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+    if len(order) < 2:
+        return list(rows or [])
+    result: list[dict[str, Any]] = []
+    idx = 0
+    while True:
+        added = False
+        for key in order:
+            if idx < len(groups[key]):
+                result.append(groups[key][idx])
+                added = True
+        if not added:
+            break
+        idx += 1
+    return result
+
+
 class DatasetAnswers:
     def __init__(
         self,
@@ -87,12 +127,40 @@ class DatasetAnswers:
         multi_query: Callable[..., dict[str, Any]],
         record_gap: Callable[[str, str, str], None],
         recheck_anchors: Callable[..., list[dict[str, Any]]],
+        sheet_evidence: Callable[..., tuple[str, list[dict[str, Any]]]] | None = None,
     ) -> None:
         self._vector = vector
         self._query = query
         self._multi_query = multi_query
         self._record_query_gap = record_gap
         self._recheck_anchors = recheck_anchors
+        self._sheet_evidence = sheet_evidence
+
+    def _compute_extra(
+        self,
+        result: dict[str, Any],
+        *,
+        dataset_id: str,
+        query: str,
+        tenant_id: str,
+        version: str | int,
+        metadata_filter: dict[str, Any] | None,
+        access_context: DatasetAccessContext | dict[str, Any] | None,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        if self._sheet_evidence is None or not result.get("success"):
+            return "", []
+        try:
+            return self._sheet_evidence(
+                dataset_id=dataset_id,
+                query=query,
+                tenant_id=tenant_id,
+                version=version,
+                metadata_filter=metadata_filter,
+                access_context=access_context,
+                chunks=result.get("chunks") or [],
+            )
+        except RECOVERABLE_ERRORS:
+            return "", []
 
     def answer(
         self,
@@ -116,10 +184,12 @@ class DatasetAnswers:
         keyword_weight: float = 1.0,
         expand_section: bool = False,
     ) -> dict[str, Any]:
+        top_k_req = max(1, int(top_k))
+        pool_k = top_k_req if top_k_req <= 1 else max(top_k_req, min(30, top_k_req * 6))
         result = self._query(
             dataset_id=dataset_id,
             query=query,
-            top_k=top_k,
+            top_k=pool_k,
             tenant_id=tenant_id,
             version=version,
             metadata_filter=metadata_filter,
@@ -135,12 +205,58 @@ class DatasetAnswers:
             keyword_weight=keyword_weight,
             expand_section=expand_section,
         )
-        synthesized = self._synthesize_answer(
-            result, llm_call=llm_call, max_context_chars=max_context_chars
+        pool = list(result.get("chunks") or []) if isinstance(result.get("chunks"), list) else []
+        if pool:
+            interleaved = _interleave_sources(pool)
+            by_group: dict[str, list[dict[str, Any]]] = {}
+            for row in pool:
+                meta = row.get("metadata") or {}
+                gkey = str(meta.get("document_id") or row.get("source") or "")
+                by_group.setdefault(gkey, []).append(row)
+            selected_rows = interleaved[:top_k_req]
+            for row in selected_rows:
+                meta = row.get("metadata") or {}
+                gkey = str(meta.get("document_id") or row.get("source") or "")
+                siblings = by_group.get(gkey) or []
+                sibling_texts = [
+                    str(s.get("text") or "")
+                    for s in siblings
+                    if s is not row and str(s.get("text") or "").strip()
+                ]
+                own_text = str(row.get("text") or "")
+                if not sibling_texts:
+                    continue
+                combined = own_text
+                for extra_t in sibling_texts:
+                    if extra_t not in combined:
+                        combined = combined + "\n\n" + extra_t
+                if len(combined) <= 3500:
+                    new_meta = dict(meta)
+                    new_meta["context"] = combined
+                    new_meta["context_mode"] = "section"
+                    row["metadata"] = new_meta
+            result["chunks"] = selected_rows
+        extra_context, calc_items = self._compute_extra(
+            result,
+            dataset_id=dataset_id,
+            query=query,
+            tenant_id=tenant_id,
+            version=version,
+            metadata_filter=metadata_filter,
+            access_context=access_context,
         )
+        synthesized = self._synthesize_answer(
+            result,
+            llm_call=llm_call,
+            max_context_chars=max_context_chars,
+            extra_context=extra_context,
+        )
+        if calc_items:
+            synthesized["computed_facts"] = calc_items
         if (
             synthesized.get("no_answer")
             and result.get("chunks")
+            and not calc_items
             and not (result.get("index") or {}).get("vector_retrieval_incomplete")
         ):
             self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
@@ -475,34 +591,37 @@ class DatasetAnswers:
         result: dict[str, Any],
         *,
         max_context_chars: int | None = None,
+        extra_context: str = "",
     ) -> tuple[str, CitationTracker, list[RetrievedChunk]] | None:
         """构造带引用编号与预算的证据提示词；拒答场景返回 None。"""
-        if (
-            result.get("success") is False
-            or not result.get("chunks")
-            or result.get("answer_grounded") is False
+        if result.get("success") is False or (
+            (not result.get("chunks") or result.get("answer_grounded") is False)
+            and not extra_context
         ):
             return None
         retrieved = [_dict_to_retrieved_chunk(row) for row in result["chunks"]]
         prompt_chunks: list[RetrievedChunk] = []
         for row, chunk in zip(result["chunks"], retrieved, strict=True):
-            context = str((row.get("metadata") or {}).get("context") or "")
+            meta = row.get("metadata") or {}
+            # 章节扩展（section）按契约进入正文；window 邻居切片只有前 500 字且相互重叠，
+            # 若替换正文会把表格合计行截断，因此 window 模式直接使用完整块原文。
+            context = str(meta.get("context") or "") if meta.get("context_mode") == "section" else ""
             if not context or context == chunk.text:
                 prompt_chunks.append(chunk)
-                continue
-            prompt_chunks.append(
-                RetrievedChunk(
-                    text=context,
-                    score=chunk.score,
-                    source=chunk.source,
-                    chunk_index=chunk.chunk_index,
-                    char_start=chunk.char_start,
-                    char_end=chunk.char_end,
-                    metadata=chunk.metadata,
-                    source_url=chunk.source_url,
-                    page=chunk.page,
+            else:
+                prompt_chunks.append(
+                    RetrievedChunk(
+                        text=context,
+                        score=chunk.score,
+                        source=chunk.source,
+                        chunk_index=chunk.chunk_index,
+                        char_start=chunk.char_start,
+                        char_end=chunk.char_end,
+                        metadata=chunk.metadata,
+                        source_url=chunk.source_url,
+                        page=chunk.page,
+                    )
                 )
-            )
         budget = _resolve_max_context_chars(max_context_chars)
         budgeted: list[RetrievedChunk] = []
         used = 0
@@ -540,10 +659,14 @@ class DatasetAnswers:
             max_excerpt_chars=None,
             max_source_chars=256,
         )
-        result["context_chars"] = emitted_chars
+        result["context_chars"] = emitted_chars + len(extra_context)
         result["context_truncated"] = truncated or format_truncated or visible_count < len(budgeted)
         if visible_count == 0 or emitted_chars == 0 or not prompt.strip():
-            return None
+            if not extra_context:
+                return None
+            return extra_context, CitationTracker(retrieved_chunks=[]), []
+        if extra_context:
+            prompt = extra_context + "\n\n" + prompt
         tracker = CitationTracker(retrieved_chunks=retrieved[:visible_count])
         return prompt, tracker, retrieved
 
@@ -604,6 +727,16 @@ class DatasetAnswers:
 
         # Share the existing bounded ASGI worker pool and retain request context.
         result = await run_in_threadpool(retrieve)
+        extra_context, calc_items = await run_in_threadpool(
+            self._compute_extra,
+            result,
+            dataset_id=dataset_id,
+            query=query,
+            tenant_id=tenant_id,
+            version=version,
+            metadata_filter=metadata_filter,
+            access_context=access_context,
+        )
         yield {
             "event": "meta",
             "data": {
@@ -613,6 +746,7 @@ class DatasetAnswers:
                 "grounding": result.get("grounding", 0.0),
                 "answer_grounded": result.get("answer_grounded", False),
                 "chunk_count": len(result.get("chunks") or []),
+                **({"computed_facts": calc_items} if calc_items else {}),
                 **(
                     {"vector_retrieval_incomplete": True}
                     if (result.get("index") or {}).get("vector_retrieval_incomplete")
@@ -623,7 +757,10 @@ class DatasetAnswers:
             },
         }
         prepared = await run_in_threadpool(
-            self._prepare_answer_prompt, result, max_context_chars=max_context_chars
+            self._prepare_answer_prompt,
+            result,
+            max_context_chars=max_context_chars,
+            extra_context=extra_context,
         )
         query_text = str(result.get("query") or query)
         if not result.get("success"):
@@ -690,6 +827,7 @@ class DatasetAnswers:
         *,
         llm_call: Callable[[str, str], str] | None = None,
         max_context_chars: int | None = None,
+        extra_context: str = "",
     ) -> dict[str, Any]:
         if not result.get("success"):
             result.setdefault("answer", "")
@@ -697,7 +835,9 @@ class DatasetAnswers:
             result["answer_citation_occurrences"] = []
             result.setdefault("raw", "")
             return result
-        prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
+        prepared = self._prepare_answer_prompt(
+            result, max_context_chars=max_context_chars, extra_context=extra_context
+        )
         if prepared is None:
             # 没有候选或证据覆盖率低于门槛时明确拒答，避免模型用无关片段编造答案。
             result["answer"] = _no_answer_message(result)
@@ -712,8 +852,13 @@ class DatasetAnswers:
             from app.infrastructure.llm.knowledge_answer import get_kb_answer_llm_call
 
             llm_call = get_kb_answer_llm_call()
-        raw_answer = llm_call(str(result.get("query") or ""), prompt) if llm_call else ""
-        used_fallback = not raw_answer
+        query_text = str(result.get("query") or "")
+        raw_answer = _clean_llm_answer_text(llm_call(query_text, prompt) if llm_call else "")
+        if (not raw_answer or not raw_answer.strip()) and llm_call:
+            raw_answer = _clean_llm_answer_text(
+                llm_call(query_text, prompt + "\n\n（请直接以中文写出最终文字答案，严禁输出任何 <tool_call> 或函数调用标记。）")
+            )
+        used_fallback = not (raw_answer and raw_answer.strip())
         if used_fallback:
             tracker = CitationTracker(retrieved_chunks=retrieved[:1])
             raw_answer = _deterministic_answer(str(result.get("query") or ""), retrieved)

@@ -233,6 +233,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             repository=self._repository,
             vector=self._vector,
             retriever_factory=lambda **kwargs: HybridRetriever(**kwargs),
+            nonsemantic_default_embedder=(embedder is None and not _semantic_embedding_available()),
         )
         self._sources = DatasetSourceRefresh(
             self._repository,
@@ -250,7 +251,9 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             lambda **options: self.multi_query(**options),
             self._record_query_gap,
             self._retrieval.recheck_anchors,
+            sheet_evidence=self._compute_sheet_evidence,
         )
+        self._sheet_grid_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         with self._repository.lock:
             pass
         if self._rebuild.workers_enabled:
@@ -938,6 +941,124 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             mmr_lambda=mmr_lambda,
             expand_section=expand_section,
         )
+
+    def _compute_sheet_evidence(
+        self,
+        *,
+        dataset_id: str,
+        query: str,
+        tenant_id: str,
+        version: str | int,
+        metadata_filter: dict[str, Any] | None,
+        access_context: DatasetAccessContext | dict[str, Any] | None,
+        chunks: list[dict[str, Any]],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """在已授权可见的工作簿网格上执行 AI 规划 + 程序精确计算，返回证据文本与计算明细。"""
+        import json as _json
+        import logging as _logging
+
+        from app.application.dataset_rag import sheet_calc
+        from app.application.dataset_rag.access_policy import _coerce_access_context
+        from app.application.dataset_rag.document_acl import (
+            document_object_visible,
+            document_read_filter,
+        )
+        from app.application.dataset_rag.retrieval_policy import _filter_chunks
+
+        logger = _logging.getLogger(__name__)
+        dataset_key = _clean_key(dataset_id, default="default")
+        context = _coerce_access_context(access_context)
+        raw_tenant = str(tenant_id or (context.tenant_id if context else "") or "").strip()
+        tenant_key = _clean_key(raw_tenant, default="") if raw_tenant else ""
+        read_filter = document_read_filter(dataset_key, access_context)
+
+        with self._repository.lock:
+            state = self._repository.datasets.get(dataset_key)
+            if state is None:
+                return "", []
+            by_doc: dict[str, list[Any]] = {}
+            for chunk in state.chunks:
+                did = (chunk.metadata or {}).get("document_id") if isinstance(chunk.metadata, dict) else None
+                if did:
+                    by_doc.setdefault(str(did), []).append(chunk)
+
+            eligible: list[tuple[Any, str, int, dict[str, Any]]] = []
+            for doc in state.documents.values():
+                rel_grid = str((doc.metadata or {}).get("grid_file") or "").strip()
+                if not rel_grid:
+                    continue
+                d_chunks = by_doc.get(doc.document_id) or []
+                if not _filter_chunks(
+                    d_chunks,
+                    tenant_id=tenant_key,
+                    version=str(version or ""),
+                    metadata_filter=metadata_filter or {},
+                ):
+                    continue
+                if not document_object_visible(doc, d_chunks, access_context):
+                    continue
+                if not read_filter(doc.metadata or {}):
+                    continue
+                eligible.append((doc, doc.source, int(doc.version or 1), doc.metadata or {}))
+
+        # 同一来源只取最高可见版本，避免旧版工作簿重复干扰
+        latest_by_source: dict[str, tuple[Any, str, int, dict[str, Any]]] = {}
+        for item in eligible:
+            prev = latest_by_source.get(item[1])
+            if prev is None or item[2] > prev[2]:
+                latest_by_source[item[1]] = item
+        pool = list(latest_by_source.values())
+        if not pool:
+            return "", []
+
+        retrieved_order: list[str] = []
+        for row in chunks or []:
+            did = str(((row.get("metadata") or {}).get("document_id")) or "")
+            if did and did not in retrieved_order:
+                retrieved_order.append(did)
+        pool_by_id = {p[0].document_id: p for p in pool}
+        terms = sheet_calc._query_terms(query)
+
+        def name_score(p: tuple[Any, str, int, dict[str, Any]]) -> int:
+            text = str(p[1]) + " " + " ".join(str(x) for x in (p[3].get("sheet_names") or []))
+            return sum(min(len(t), 5) for t in terms if t and t in text)
+
+        ordered: list[tuple[Any, str, int, dict[str, Any]]] = []
+        for did in retrieved_order[:4]:
+            if did in pool_by_id:
+                ordered.append(pool_by_id[did])
+        for p in sorted(pool, key=name_score, reverse=True):
+            if len(ordered) >= 6:
+                break
+            if name_score(p) > 0 and all(p[0].document_id != o[0].document_id for o in ordered):
+                ordered.append(p)
+
+        base_dir = self._repository.storage_path.parent.resolve()
+        grids: list[dict[str, Any]] = []
+        for doc, source_label, _ver, meta in ordered[:6]:
+            rel_grid = str(meta.get("grid_file") or "").strip()
+            try:
+                path = (base_dir / rel_grid).resolve()
+                if not path.is_relative_to(base_dir) or not path.is_file():
+                    continue
+                mtime = path.stat().st_mtime
+                cached = self._sheet_grid_cache.get(str(path))
+                if cached and cached[0] == mtime:
+                    payload = cached[1]
+                else:
+                    payload = _json.loads(path.read_text(encoding="utf-8"))
+                    if len(self._sheet_grid_cache) > 48:
+                        self._sheet_grid_cache.clear()
+                    self._sheet_grid_cache[str(path)] = (mtime, payload)
+            except (OSError, ValueError) as exc:
+                logger.debug("skip unreadable sheet grid %s: %s", rel_grid, exc)
+                continue
+            sheets = payload.get("sheets") if isinstance(payload, dict) else None
+            if isinstance(sheets, list) and sheets:
+                grids.append({"document_id": doc.document_id, "source": source_label, "sheets": sheets})
+        if not grids:
+            return "", []
+        return sheet_calc.compute_sheet_evidence(query, grids)
 
     def answer(
         self,

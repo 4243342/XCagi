@@ -12,8 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.domain.dataset_rag.vector_similarity import cosine_similarity
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ class SemanticChunker:
     @staticmethod
     def _split_sentences(text: str) -> list[dict[str, Any]]:
         """按中英文标点切句，保留 char_start。"""
-        sentence_endings = re.compile(r"(?<=[。！？.!?])\s+|(?<=[。！？.!?])(?=[^\\s])")
+        sentence_endings = re.compile(r"(?<=[。！？!?])|(?<=[.!?])(?=\s|$)")
         sentences: list[dict[str, Any]] = []
         cursor = 0
         for match in sentence_endings.finditer(text):
@@ -172,36 +172,57 @@ class SemanticChunker:
             sentences.append({"text": text, "char_start": 0})
         return sentences
 
+    def _oversize_spans(self, start: int, end: int, text: str) -> list[tuple[int, int]]:
+        limit = max(100, self._max_chunk_chars)
+        spans: list[tuple[int, int]] = []
+        pos = start
+        while pos < end:
+            stop = min(pos + limit, end)
+            if stop < end:
+                nl = text.rfind("\n", pos + limit // 2, stop)
+                if nl >= pos:
+                    stop = nl + 1
+            spans.append((pos, stop))
+            pos = stop
+        return spans
+
     def _merge_chunks(self, chunks: list[Chunk], text: str) -> list[Chunk]:
-        """过小合并 + 过大切分。"""
-        merged: list[Chunk] = []
-        buf_text = ""
-        buf_start = 0
+        """过小合并 + 过大按行切分，保持 char_start/char_end 与原文字符位置一致。"""
+        spans: list[tuple[int, int]] = []
         for c in chunks:
-            if not buf_text:
-                buf_text = c.text
-                buf_start = c.char_start
-            else:
-                buf_text = text[buf_start : c.char_end]
-            if len(buf_text) >= self._min_chunk_chars and len(buf_text) <= self._max_chunk_chars:
+            if c.char_end > c.char_start:
+                spans.extend(self._oversize_spans(c.char_start, c.char_end, text))
+
+        merged: list[Chunk] = []
+        buf_s: int | None = None
+        buf_e = 0
+
+        def emit(start: int, end: int) -> None:
+            if end > start and text[start:end]:
                 merged.append(
                     Chunk(
-                        text=buf_text,
+                        text=text[start:end],
                         chunk_index=len(merged),
-                        char_start=buf_start,
-                        char_end=c.char_end,
+                        char_start=start,
+                        char_end=end,
                         strategy="semantic",
                     )
                 )
-                buf_text = ""
-        if buf_text:
-            merged.append(
-                Chunk(
-                    text=buf_text,
-                    chunk_index=len(merged),
-                    char_start=buf_start,
-                    char_end=len(text),
-                    strategy="semantic",
-                )
-            )
+
+        for s, e in spans:
+            if buf_s is None:
+                buf_s, buf_e = s, e
+            else:
+                buf_e = e
+            if self._min_chunk_chars <= (buf_e - buf_s) <= self._max_chunk_chars:
+                emit(buf_s, buf_e)
+                buf_s = None
+        if buf_s is not None and merged and (merged[-1].char_end == buf_s) and (
+            buf_e - merged[-1].char_start <= self._max_chunk_chars
+        ):
+            merged[-1].char_end = buf_e
+            merged[-1].text = text[merged[-1].char_start:buf_e]
+            buf_s = None
+        if buf_s is not None:
+            emit(buf_s, buf_e)
         return merged

@@ -195,6 +195,7 @@ class DocumentLifecycle:
                 AUTHORITY_KEY
             ):
                 return {"success": False, "error_code": "dataset_source_authority_unavailable"}
+        grid_payload: dict[str, Any] | None = None
         try:
             if text.strip():
                 extracted_text = text if expected_content_hash is not None else text.strip()
@@ -211,6 +212,8 @@ class DocumentLifecycle:
                     )
                 source_label = source.strip() or path.name
                 base_metadata.setdefault("file_path", str(path))
+                if path.suffix.lower() in {".xlsx", ".xls"}:
+                    grid_payload = self._parser.extract_spreadsheet_grid(admitted)
             else:
                 raise ValueError("text or file_path is required")
             if not extracted_text.strip():
@@ -473,6 +476,26 @@ class DocumentLifecycle:
                             "success": False,
                             "error_code": "dataset_version_text_integrity_unavailable",
                         }
+                document.metadata.pop("grid_file", None)
+                if grid_payload and grid_payload.get("sheets"):
+                    try:
+                        base_dir = self._repository.storage_path.parent.resolve()
+                        rel_grid = f"grids/{dataset_key}/{doc_id}.json"
+                        grid_path = (base_dir / rel_grid).resolve()
+                        if grid_path.is_relative_to(base_dir):
+                            grid_path.parent.mkdir(parents=True, exist_ok=True)
+                            tmp_grid = grid_path.with_suffix(".json.tmp")
+                            tmp_grid.write_text(
+                                json.dumps(grid_payload, ensure_ascii=False, separators=(",", ":")),
+                                encoding="utf-8",
+                            )
+                            tmp_grid.replace(grid_path)
+                            document.metadata["grid_file"] = rel_grid
+                            document.metadata["sheet_names"] = [
+                                s["name"] for s in grid_payload["sheets"]
+                            ]
+                    except OSError:
+                        logger.warning("failed to persist spreadsheet grid sidecar", exc_info=True)
                 state.elt_deletions.pop(doc_id, None)
                 state.documents[doc_id] = document
                 state.chunks = [
@@ -658,6 +681,13 @@ class DocumentLifecycle:
                 self._vector._refresh_index_metadata(state)
                 self._repository._persist_locked()
                 persisted = True
+                try:
+                    base_dir = self._repository.storage_path.parent.resolve()
+                    grid_path = (base_dir / "grids" / dataset_key / f"{doc_key}.json").resolve()
+                    if grid_path.is_relative_to(base_dir) and grid_path.is_file():
+                        grid_path.unlink()
+                except OSError:
+                    pass
             finally:
                 if not persisted:
                     # Even if atomic replace succeeded before the error, only a

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import datetime
 import json
+import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,7 @@ def _table_to_markdown(rows: Any, *, max_rows: int = 200) -> str:
     all_rows = list(rows or [])
     cleaned: list[list[str]] = []
     for row in all_rows[:max_rows]:
-        cells = [" ".join(str(cell or "").split()) for cell in (row or [])]
+        cells = [_clean_cell_text(cell) for cell in (row or [])]
         if any(cells):
             cleaned.append(cells)
     if not cleaned:
@@ -65,12 +67,75 @@ def _table_to_markdown(rows: Any, *, max_rows: int = 200) -> str:
     return "\n".join(lines)
 
 
+def _format_cell_value(raw: Any) -> str:
+    if isinstance(raw, datetime.datetime):
+        return (
+            raw.strftime("%Y-%m-%d")
+            if raw.time() == datetime.time()
+            else raw.strftime("%Y-%m-%d %H:%M:%S")
+        )
+    if isinstance(raw, datetime.date):
+        return raw.isoformat()
+    return "" if raw is None else str(raw)
+
+
+def _clean_cell_text(raw: Any) -> str:
+    """把表格单元格内部换行断开的小数接回完整数字，并收敛多余空白。"""
+    text = _format_cell_value(raw)
+    joined = re.sub(r"(\d)\.[\s\u00a0]*\n[\s\u00a0]*(\d)", r"\1.\2", text)
+    return " ".join(joined.split())
+
+
+def _clean_excel_value(raw: Any) -> str:
+    text = _format_cell_value(raw)
+    return re.sub(r"(\d)\.[\s\u00a0]*\n[\s\u00a0]*(\d)", r"\1.\2", text).strip()
+
+
+def _col_letter(index: int) -> str:
+    letters = ""
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
 def _excel_row_text(values: Iterable[Any]) -> str:
     """Keep column positions, including blanks, through text chunking."""
-    cells = [str(value).strip() if value is not None else "" for value in values]
+    cells = [_clean_excel_value(value) for value in values]
     if not any(cells):
         return ""
     return json.dumps([cell or None for cell in cells], ensure_ascii=False)
+
+
+def _json_array(line: str) -> list[Any] | None:
+    stripped = line.strip()
+    if not (stripped.startswith("[") and stripped.endswith("]")):
+        return None
+    try:
+        value = json.loads(stripped)
+    except (ValueError, TypeError):
+        return None
+    return value if isinstance(value, list) else None
+
+
+class _TableBlock:
+    __slots__ = ("kind", "start_line", "end_line", "label", "headers", "rows")
+
+    def __init__(
+        self,
+        kind: str,
+        start_line: int,
+        end_line: int,
+        label: str,
+        headers: list[str],
+        rows: list[tuple[int, int, str]],
+    ) -> None:
+        self.kind = kind
+        self.start_line = start_line
+        self.end_line = end_line
+        self.label = label
+        self.headers = headers
+        self.rows = rows
 
 
 class DocumentParser:
@@ -378,10 +443,247 @@ class DocumentParser:
             {"extension": ".xls", "sheet_count": sheet_count, "row_count": row_count},
         )
 
-    def _split_text(
-        self, text: str, *, strategy: str, chunk_size: int, chunk_overlap: int
+    def _split_prose(
+        self, text: str, *, strategy: str, size: int, overlap: int
     ) -> list[Chunk]:
         if strategy == "semantic":
             return self._chunker.split_by_semantic(text)
+        return self._chunker.split_by_fixed(text, chunk_size=size, chunk_overlap=overlap)
+
+    def _find_table_blocks(
+        self, lines: list[str], offsets: list[int]
+    ) -> list[_TableBlock]:
+        blocks: list[_TableBlock] = []
+        n = len(lines)
+        i = 0
+        while i < n:
+            stripped = lines[i].strip()
+            if re.fullmatch(r"\[sheet .+\]", stripped):
+                j = i + 1
+                rows: list[tuple[int, int, str]] = []
+                while j < n and lines[j].strip():
+                    arr = _json_array(lines[j])
+                    if arr is None:
+                        break
+                    pairs: list[str] = []
+                    for c_idx, val in enumerate(arr, start=1):
+                        if val is None:
+                            continue
+                        s = str(val).strip()
+                        if s:
+                            pairs.append(f"{_col_letter(c_idx)}={s[:150]}")
+                    rows.append(
+                        (offsets[j], offsets[j] + len(lines[j]), f"R{len(rows) + 1}: " + " | ".join(pairs))
+                    )
+                    j += 1
+                if rows:
+                    blocks.append(_TableBlock("json", i, j, stripped, [], rows))
+                    i = j
+                    continue
+            if stripped.startswith("# sheet:"):
+                j = i + 1
+                elt_rows: list[tuple[int, int, str]] = []
+                while j < n and re.match(r"^R\d+\s*\|", lines[j].strip()):
+                    elt_rows.append((offsets[j], offsets[j] + len(lines[j]), lines[j].strip()))
+                    j += 1
+                if elt_rows:
+                    blocks.append(_TableBlock("elt", i, j, stripped, [], elt_rows))
+                    i = j
+                    continue
+            label = ""
+            k = i
+            if stripped.startswith("[table ") and stripped.endswith("]"):
+                label = stripped
+                k = i + 1
+            pipe_start = k
+            while k < n and lines[k].strip().startswith("|"):
+                k += 1
+            pipes = lines[pipe_start:k]
+            if len(pipes) >= 3 and "-" in pipes[1]:
+                md_rows = [
+                    (
+                        offsets[pipe_start + idx],
+                        offsets[pipe_start + idx] + len(lines[pipe_start + idx]),
+                        pipes[idx],
+                    )
+                    for idx in range(2, len(pipes))
+                ]
+                blocks.append(_TableBlock("md", i, k, label, [pipes[0], pipes[1]], md_rows))
+                i = k
+                continue
+            i += 1
+        return blocks
+
+    def _block_chunks(self, block: _TableBlock, target: int, strategy: str) -> list[Chunk]:
+        if block.kind == "json":
+            best_row = max(
+                block.rows[:6],
+                key=lambda r: sum(
+                    1
+                    for part in r[2].split(" | ")
+                    if re.search(r"[A-Za-z\u4e00-\u9fff]", part.split("=", 1)[-1])
+                ),
+            )
+            ref = best_row[2][:380]
+            first_row = block.rows[0][2]
+            if first_row != best_row and len(first_row) < 140:
+                ref = first_row[:140] + "  表头行: " + ref
+            prefix = f"{block.label}\n表头/首行参考：{ref}\n"
+        elif block.kind == "elt":
+            prefix = f"{block.label}\n首行参考：{block.rows[0][2][:380]}\n"
+        else:
+            head = (block.label + "\n") if block.label else ""
+            prefix = head + "\n".join(block.headers) + "\n"
+
+        batches: list[list[tuple[int, int, str]]] = []
+        cur: list[tuple[int, int, str]] = []
+        cur_len = 0
+        for row in block.rows:
+            row_len = len(row[2]) + 1
+            if cur and (cur_len + row_len > target or len(cur) >= 80):
+                batches.append(cur)
+                cur = []
+                cur_len = 0
+            cur.append(row)
+            cur_len += row_len
+        if cur:
+            batches.append(cur)
+        return [
+            Chunk(
+                text=prefix + "\n".join(r[2] for r in batch),
+                chunk_index=0,
+                char_start=batch[0][0],
+                char_end=batch[-1][1],
+                strategy=strategy,
+            )
+            for batch in batches
+        ]
+
+    def _split_table_blocks(
+        self, text: str, *, strategy: str, size: int, overlap: int
+    ) -> list[Chunk] | None:
+        lines = text.split("\n")
+        offsets: list[int] = []
+        pos = 0
+        for line in lines:
+            offsets.append(pos)
+            pos += len(line) + 1
+        blocks = self._find_table_blocks(lines, offsets)
+        if not blocks:
+            return None
+
+        target = max(900, min(size * 2, 1800))
+        pieces: list[Chunk] = []
+        cursor_char = 0
+        for block in blocks:
+            b_start = offsets[block.start_line]
+            b_end = offsets[block.end_line - 1] + len(lines[block.end_line - 1])
+            if b_start > cursor_char:
+                gap = text[cursor_char:b_start]
+                for pc in self._split_prose(gap, strategy=strategy, size=size, overlap=overlap):
+                    pc.char_start += cursor_char
+                    pc.char_end += cursor_char
+                    pieces.append(pc)
+            pieces.extend(self._block_chunks(block, target, strategy))
+            cursor_char = max(cursor_char, b_end)
+        if cursor_char < len(text) and text[cursor_char:].strip():
+            tail = text[cursor_char:]
+            for pc in self._split_prose(tail, strategy=strategy, size=size, overlap=overlap):
+                pc.char_start += cursor_char
+                pc.char_end += cursor_char
+                pieces.append(pc)
+        for idx, chunk in enumerate(pieces):
+            chunk.chunk_index = idx
+        return pieces
+
+    def extract_spreadsheet_grid(self, path: Path) -> dict[str, Any]:
+        """读取工作簿完整网格供确定性计算使用；保留物理行号索引与隐藏表标识。"""
+        resolved = self._resolve_file_path(str(path))
+        suffix = resolved.suffix.lower()
+        sheets: list[dict[str, Any]] = []
+        if suffix == ".xlsx":
+            try:
+                from openpyxl import load_workbook
+            except ImportError as exc:
+                raise RuntimeError("openpyxl is required to ingest XLSX documents") from exc
+            wb = load_workbook(str(resolved), read_only=True, data_only=True, keep_links=False)
+            try:
+                for ws in wb.worksheets:
+                    rows: list[list[Any]] = []
+                    for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
+                        if r_idx >= 5000:
+                            break
+                        cells = list((row or ())[:100])
+                        while cells and cells[-1] is None:
+                            cells.pop()
+                        clean: list[Any] = []
+                        for v in cells:
+                            if isinstance(v, datetime.datetime):
+                                clean.append(
+                                    v.strftime("%Y-%m-%d")
+                                    if v.time() == datetime.time()
+                                    else v.strftime("%Y-%m-%d %H:%M:%S")
+                                )
+                            elif isinstance(v, datetime.date):
+                                clean.append(v.isoformat())
+                            elif isinstance(v, str):
+                                clean.append(" ".join(v.split()))
+                            else:
+                                clean.append(v)
+                        rows.append(clean)
+                    while rows and not rows[-1]:
+                        rows.pop()
+                    if rows:
+                        sheets.append(
+                            {
+                                "name": ws.title,
+                                "state": getattr(ws, "sheet_state", "visible") or "visible",
+                                "rows": rows,
+                            }
+                        )
+            finally:
+                wb.close()
+            return {"sheets": sheets}
+        if suffix == ".xls":
+            try:
+                import xlrd
+            except ImportError as exc:
+                raise RuntimeError("xlrd is required to ingest XLS documents") from exc
+            book = xlrd.open_workbook(str(resolved))
+            for sheet in book.sheets():
+                rows = []
+                for r in range(min(int(sheet.nrows), 5000)):
+                    vals: list[Any] = []
+                    for c in range(min(int(sheet.ncols), 100)):
+                        v = sheet.cell_value(r, c)
+                        ctype = sheet.cell_type(r, c) if hasattr(sheet, "cell_type") else 0
+                        if ctype == 3 and v:
+                            try:
+                                v = xlrd.xldate.xldate_as_datetime(v, book.datemode).strftime("%Y-%m-%d")
+                            except (ValueError, TypeError, OverflowError):
+                                pass
+                        elif ctype == 0:
+                            v = None
+                        elif isinstance(v, str):
+                            v = " ".join(v.split()) or None
+                        vals.append(v)
+                    while vals and vals[-1] is None:
+                        vals.pop()
+                    rows.append(vals)
+                while rows and not rows[-1]:
+                    rows.pop()
+                if rows:
+                    sheets.append({"name": sheet.name, "state": "visible", "rows": rows})
+            return {"sheets": sheets}
+        return {"sheets": []}
+
+    def _split_text(
+        self, text: str, *, strategy: str, chunk_size: int, chunk_overlap: int
+    ) -> list[Chunk]:
         _, size, overlap = normalize_chunk_config(strategy, chunk_size, chunk_overlap)
+        tabular = self._split_table_blocks(text, strategy=strategy, size=size, overlap=overlap)
+        if tabular is not None:
+            return tabular
+        if strategy == "semantic":
+            return self._chunker.split_by_semantic(text)
         return self._chunker.split_by_fixed(text, chunk_size=size, chunk_overlap=overlap)

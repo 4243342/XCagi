@@ -48,12 +48,18 @@ def _non_negative(value: Any, default: float) -> float:
 
 
 def _index_text(chunk: RetrievedChunk) -> str:
-    """BM25 索引文本：正文 + 自动生成的问题（Q&A 增强）；向量仍按正文计算。"""
-    questions = (chunk.metadata or {}).get("auto_questions")
+    """BM25 索引文本：来源文件名/标题 + 正文 + 自动生成的问题（Q&A 增强）；向量仍按正文计算。"""
+    metadata = chunk.metadata or {}
+    source_label = str(metadata.get("source") or "").strip()
+    parts: list[str] = []
+    if source_label:
+        # 文件名常包含客户/科目等正文未重复出现的关键标识，前置并保留两次提高匹配权重。
+        parts.extend([source_label, source_label])
+    questions = metadata.get("auto_questions")
     if isinstance(questions, (list, tuple)):
-        extra = [str(question).strip() for question in questions if str(question).strip()]
-        if extra:
-            return chunk.text + "\n" + "\n".join(extra)
+        parts.extend(str(question).strip() for question in questions if str(question).strip())
+    if parts:
+        return chunk.text + "\n" + "\n".join(parts)
     return chunk.text
 
 
@@ -84,7 +90,7 @@ class BM25:
         self._n_docs = 0
 
     def fit(self, docs: list[str]) -> None:
-        tokenized = [self._tokenize(d) for d in docs]
+        tokenized = [self._index_tokens(d) for d in docs]
         self._n_docs = len(tokenized)
         self._index = None
         if any(tokenized):
@@ -92,10 +98,22 @@ class BM25:
             self._index.index(tokenized, show_progress=False)
 
     def score(self, query: str) -> list[float]:
-        q_tokens = self._tokenize(query)
+        q_tokens = self._index_tokens(query)
         if self._index is None or not q_tokens:
             return [0.0] * self._n_docs
         return [float(score) for score in self._index.get_scores(q_tokens)]
+
+    def _index_tokens(self, text: str) -> list[str]:
+        """在单字/英文词基础上补充数字补零归一词元（如 4 与 04 互相可命中）。"""
+        base = self._tokenize(text)
+        extra: list[str] = []
+        for t in base:
+            if t.isascii() and t.isdigit():
+                norm = str(int(t))
+                extra.append("n:" + norm)
+                if len(norm) == 1:
+                    extra.append("n:0" + norm)
+        return base + extra
 
     @staticmethod
     def _tokenize(text: str) -> list[str]:

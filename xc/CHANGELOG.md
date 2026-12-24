@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复知识库对账单与 Excel 表格导入后问答不准的问题：表格按整行切块并保留表头与文件名检索，小文档问答补全同文档表格，修复小数断行与超大块切分，在非语义哈希向量下以关键词检索为主，并提供 Excel 列合计与日期筛选的程序精确计算依据。
 - 放开 `generate_office_document.execute` 在任务复杂度识别（`complexity_assessment_required` / `complexity_plan_required`）上的前置强制评估门禁：本地 Word/Excel 生成不再要求先完成十二维 `assess_task`（版本与摘要绑定）才能执行，避免简单直接做单请求被卡在评估参数契约校验而零产出；RBAC 权限、租户隔离、业务写入守卫、预算与审批门禁照常生效，其他业务写入工具的复杂度评估规则不变。
 - 补齐办公与表格处理内部工具的 RBAC 权限目录及默认普通角色授权（`tool.generate_office_document.execute`、Excel 工具箱/分析只读查看、OCR 识别、模板提取等 12 个此前未登记、无任何角色可授予的权限码），并随启动种子增量回填到系统默认角色，修复普通账号在工具检索、契约查看与执行中被 `permission_denied` 拦截的问题；已有业务权限、未授权界面/数据库操作权限及审批门禁保持不变。
 - 统一文档生成模型链路到产品在线模型网关：修复小猫文档生成（`/api/ai/kitten/document/generate`）与 `generate_office_document` 自由起草在无 `OPENAI_API_KEY` 环境报 503，以及平台模型不支持 `response_format` 导致网关报错的问题；现按当前请求用户或任务归属账号走统一 Modstore 在线模型通道，并在服务端日志完整记录失败原因。

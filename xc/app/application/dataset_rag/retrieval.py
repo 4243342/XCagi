@@ -196,10 +196,12 @@ class DatasetRetrieval:
         repository: DatasetRepository,
         vector: VectorIndexService,
         retriever_factory: RetrieverFactory,
+        nonsemantic_default_embedder: bool = False,
     ) -> None:
         self._repository = repository
         self._vector = vector
         self._retriever_factory = retriever_factory
+        self._nonsemantic_default_embedder = nonsemantic_default_embedder
         self._keyword_cache = BM25IndexCache()
 
     def _current_scope(
@@ -473,6 +475,11 @@ class DatasetRetrieval:
             factory_kwargs["vector_weight"] = float(vector_weight)
         if float(keyword_weight) != 1.0:
             factory_kwargs["keyword_weight"] = float(keyword_weight)
+        if self._nonsemantic_default_embedder and mode == "hybrid":
+            # 默认嵌入器为 64 维哈希降级向量而非语义向量时，RRF 融合中向量通道权重降至 0.05 作微调，
+            # 避免哈希词袋 rank 加成挤掉 BM25 精确命中；向量候选仍正常检索并参与融合。
+            base_vw = float(factory_kwargs.get("vector_weight", vector_weight))
+            factory_kwargs["vector_weight"] = base_vw * 0.05
         retriever = self._retriever_factory(**factory_kwargs)
         if isinstance(retriever, HybridRetriever) and mode != "vector":
             # Only ranking statistics are reusable. Re-evaluate eligibility on
