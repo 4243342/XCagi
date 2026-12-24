@@ -17,10 +17,12 @@ from app.application.employee_runtime.chat_results import (
     is_interactive_chat_payload,
 )
 from app.application.employee_runtime.loader import (
+    available_pack_summaries,
     build_employee_context,
     company_duty_pack,
     load_employee_pack_from_disk,
     parse_employee_config_v2,
+    resolve_employee_identifier,
     resolve_pack_dir,
 )
 from app.application.employee_runtime.memory import EmployeeMemoryManager, MemoryContext
@@ -269,7 +271,8 @@ class EmployeeAgent:
         scoped_workbook: bool = False,
         pack_entry: str | None = None,
     ) -> dict[str, Any]:
-        employee_id = self.employee_id
+        employee_id = resolve_employee_identifier(self.employee_id)
+        self.employee_id = employee_id
         t0 = time.perf_counter()
         payload = dict(input_data or {})
         payload.pop("workspace_root", None)
@@ -352,9 +355,29 @@ class EmployeeAgent:
             )
             trusted_context = scoped_hierarchy_data(trusted_context, context_keys) or {}
             payload = scoped_hierarchy_data(payload, context_keys) or {}
-            pack = company_duty_pack(employee_id, trusted_context) or load_employee_pack_from_disk(
-                employee_id
-            )
+            pack = company_duty_pack(employee_id, trusted_context)
+            if pack is None:
+                try:
+                    pack = load_employee_pack_from_disk(employee_id)
+                except (ValueError, OSError) as exc:
+                    # Pack lookup happens before any model, tool or business side effect.
+                    detail = str(exc) or f"员工包未安装：{employee_id}"
+                    hints = available_pack_summaries(limit=8)
+                    if hints:
+                        detail = f"{detail}。当前可用员工包（ID（名称））：{'、'.join(hints)}"
+                    logger.info("employee pack pre-execution refusal %s: %s", employee_id, detail)
+                    return {
+                        "employee_id": employee_id,
+                        "duration_ms": round((time.perf_counter() - t0) * 1000, 3),
+                        "success": False,
+                        "error_code": "employee_pack_not_found",
+                        "error": detail,
+                        "message": detail,
+                        "outcome": "failed",
+                        "execution_state": "failed",
+                        "execution": {"outcome": "not_executed", "committed": False},
+                        "effect": "none",
+                    }
             from app.application.employee_runtime.tool_scope import store_employee_denial
 
             if denial := store_employee_denial(
