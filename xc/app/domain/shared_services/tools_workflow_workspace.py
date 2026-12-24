@@ -523,6 +523,15 @@ def _registered_router_employee(
         from app.application.tools.workflow_spreadsheet_scope import employee_output_receipts
 
         artifacts = employee_output_receipts(employee_id, result, runtime_context, workspace_root)
+    exec_block = result.get("execution")
+    pre_exec = (
+        not ok
+        and not pending
+        and result.get("success") is False
+        and isinstance(exec_block, dict)
+        and exec_block.get("outcome") == "not_executed"
+        and exec_block.get("committed") is False
+    )
     return {
         "success": ok,
         "message": (
@@ -530,10 +539,22 @@ def _registered_router_employee(
             if pending
             else "员工执行完成"
             if ok
-            else str(result.get("error") or "员工执行失败")
+            else str(result.get("error") or result.get("message") or "员工执行失败")
         ),
         "employee_id": employee_id,
         "data": result,
         "artifacts": artifacts,
         **pending,
+        **(
+            {
+                "error_code": str(result.get("error_code") or "employee_pre_execution_failed"),
+                "outcome": "failed",
+                "execution_state": "failed",
+                "execution": exec_block,
+                "effect": "none",
+                "retryable": False,
+            }
+            if pre_exec
+            else {}
+        ),
     }
