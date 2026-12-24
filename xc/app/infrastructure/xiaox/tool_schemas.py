@@ -140,11 +140,11 @@ def mcp_tool_definitions() -> list[Tool]:
             [],
         ),
         "capability_describe": (
-            "按需重新读取已知能力的最新完整契约；capability_search 已返回完整契约时无需调用。静态工具枚举不代表当前账号权限，不要猜测配对或循环重试。",
+            '按需重新读取已知能力的最新完整契约；capability_search 已返回完整契约时无需调用。入参分字段：员工委派用 tool_id="employee", action="execute"（不要整体塞进一个字段）。静态工具枚举不代表当前账号权限，不要猜测配对或循环重试。',
             fields, ["tool_id", "action"],
         ),
         "execute_action": (
-            "使用本轮已暴露或 capability_search 返回的完整契约提交企业动作；宿主绑定契约并生成调用标识。待审批或未知结果不是完成，不可更换调用标识重复提交。",
+            '使用本轮已暴露或 capability_search 返回的完整契约提交企业动作；宿主绑定契约并生成调用标识。待审批或未知结果不是完成，不可更换调用标识重复提交。委派员工包：{"tool_id":"employee","action":"execute","params":{"employee_id":"员工包ID","task":"具体任务"}}。',
             {
                 **fields,
                 "call_id": {"type": "string"},

@@ -459,10 +459,21 @@ def _delivery_receipt_matches(
     )
 
 
+def _delegated_child_run(run: AgentRun) -> bool:
+    """Subtask results are delivered to their parent run, never to user chat turns."""
+    context = _mapping(run.metadata.get("runtime_context"))
+    contract = _mapping(run.metadata.get("subtask_contract"))
+    return bool(context.get("parent_run_id") or contract.get("parent_run_id"))
+
+
 def queued_delivery_status(run: AgentRun) -> str | None:
     """Project only an exact result's persisted chat delivery, never user read/acceptance."""
 
-    if run.metadata.get("runtime_type") != "xiaox" or _delivery_scope(run) is None:
+    if (
+        run.metadata.get("runtime_type") != "xiaox"
+        or _delivery_scope(run) is None
+        or _delegated_child_run(run)
+    ):
         return None
     context = _mapping(run.metadata.get("runtime_context"))
     turn = str(context.get("turn_id") or "")
@@ -756,6 +767,7 @@ def reconcile_queued_chat_reply(
             or run.user_id != str(owner)
             or not valid_chat_queue_metadata(run)
             or run.metadata.get("runtime_type") != "xiaox"
+            or _delegated_child_run(run)
             or (observed is not None and run.to_dict() != observed.to_dict())
         ):
             return False
@@ -884,7 +896,9 @@ def reconcile_pending_chat_replies(
         if not valid_chat_queue_metadata(run):
             continue
         context = run.metadata.get("runtime_context") or {}
-        if not (context.get("session_id") or context.get("conversation_id")):
+        if context.get("parent_run_id") or not (
+            context.get("session_id") or context.get("conversation_id")
+        ):
             continue
         for key, receipt in (run.metadata.get("runtime_requests") or {}).items():
             if stopped():

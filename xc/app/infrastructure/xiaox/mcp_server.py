@@ -137,6 +137,16 @@ def _production_server(app: Any):
             arguments = params.arguments or {}
             if params.name == "assess_task":
                 arguments = _assessment_numbers(arguments)
+            elif params.name == "capability_describe":
+                arguments = dict(arguments)
+                raw_tool = str(arguments.get("tool_id") or arguments.get("identity") or "").strip()
+                action = str(arguments.get("action") or "").strip()
+                if not action and "." in raw_tool:
+                    raw_tool, action = (part.strip() for part in raw_tool.split(".", 1))
+                if raw_tool:
+                    arguments["tool_id"] = raw_tool
+                if action:
+                    arguments["action"] = action
             validator = input_validators.get(params.name)
             if (
                 validator
@@ -162,6 +172,16 @@ def _production_server(app: Any):
                     )
                 if params.name == "assess_task" and result["schema_violation"]["path"].endswith(".evidence"):
                     result["message"] = '所有维度的 evidence 都须为原文字符串数组，如 ["用户原话"]。请一并修正后提交。'
+                elif params.name == "assess_task":
+                    result["message"] = (
+                        f"assessment 参数不符合契约（字段 {result['schema_violation']['path']}，"
+                        f"约束 {result['schema_violation']['validator']}）。"
+                        "required_tools 填企业工具 tool_id.action（如 employee.execute），source_excerpt/evidence 填当前请求原文片段。"
+                    )
+                if params.name == "capability_describe":
+                    result["message"] = (
+                        '请按 tool_id、action 两个字段传入，例如 {"tool_id":"employee","action":"execute"}。'
+                    )
                 result = await anyio.to_thread.run_sync(
                     bridge.reject_invalid_schema, token(), params.name, result
                 )

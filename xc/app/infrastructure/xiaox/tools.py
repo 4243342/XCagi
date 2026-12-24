@@ -1036,8 +1036,12 @@ class XiaoxToolBridge:
         from app.application.capability_catalog import authorized_tool_specs
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
+        raw_tool = str(args.get("tool_id") or args.get("identity") or "").strip()
+        action = str(args.get("action") or "").strip()
+        if not action and "." in raw_tool:
+            raw_tool, action = (part.strip() for part in raw_tool.split(".", 1))
         try:
-            spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
+            spec = get_tool_action_spec(raw_tool, action)
             if spec is None:
                 raise XiaoxBindingError("capability_not_found", "该能力和动作组合未注册，请重新检索")
             action_key = (spec.tool_id, spec.action)
@@ -1053,7 +1057,7 @@ class XiaoxToolBridge:
         if spec is None or not XiaoxToolBridge._allowed(spec, binding, args.get("params")):
             # Reuse the authoritative denial for an explicit requested operation;
             # no role, tenant, allowlist or projected schema is bypassed.
-            tool, action = str(args.get("tool_id") or ""), str(args.get("action") or "")
+            tool = raw_tool
             if isinstance(args.get("params"), dict):
                 denial = actor_tool_denial(tool, action, binding.context, args["params"])
                 if denial:

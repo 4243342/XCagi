@@ -452,8 +452,16 @@ def evaluate_complexity(
             result["reasons"] = ["semantic_model_unavailable"]
             return result
         assessment = ComplexityAssessment.model_validate(raw)
-    except (ValidationError, TypeError, ValueError):
-        result["reasons"] = ["invalid_assessment_or_host_facts"]
+    except (ValidationError, TypeError, ValueError) as exc:
+        if isinstance(exc, ValidationError):
+            details = [
+                f"{'.'.join(str(part) for part in item.get('loc', ())[:6]) or 'assessment'}: "
+                f"{item.get('msg', '')}"[:200]
+                for item in exc.errors()[:8]
+            ]
+        else:
+            details = [str(exc)[:300]] if str(exc) else []
+        result["reasons"] = ["invalid_assessment_or_host_facts", *details]
         return result
     report = assessment.model_dump(mode="json")
     result.update(
@@ -535,6 +543,7 @@ def evaluate_complexity(
     elif missing and host.catalogue_complete:
         strategy, status = "safe_pause", "blocked"
         reasons.append("required_capabilities_unavailable")
+        reasons.append(f"unavailable_required_tools={','.join(sorted(missing)[:10])}")
     elif missing:
         strategy, status = "single_agent", "degraded"
         reasons.append("discover_capabilities_before_execution")

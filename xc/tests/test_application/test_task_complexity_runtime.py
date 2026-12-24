@@ -656,6 +656,48 @@ def test_unknown_assessment_blocks_writes_but_original_read_pipeline_collects_ev
     assert len(seen) == 1
 
 
+def test_assess_task_reports_field_errors_and_ignores_host_bridge_tools(setup_factory):
+    setup = setup_factory()
+    bad = _report(tools=["customers.query"])
+    bad["confidence"] = "very-confident"
+    rejected = _assess(setup, bad)
+    assert rejected["complexity"]["status"] == "unknown"
+    assert any("confidence" in reason for reason in rejected["complexity"]["reasons"])
+
+    report = _report(tools=["execute_action", "capability_search", "customers.query"])
+    accepted = _assess(setup, report)
+    assert accepted["complexity"]["status"] == "assessed", accepted["complexity"]["reasons"]
+    assert accepted["complexity"]["strategy"] != "safe_pause"
+    stored = setup.store.get(setup.run.run_id).run.metadata[KEY]["assessment"]
+    assert stored["required_tools"] == ["customers.query"]
+
+
+def test_employee_delegation_bypasses_unassessed_complexity_gate_only(setup_factory):
+    from app.application.agent_runtime.task_complexity import execution_advice
+
+    setup = setup_factory()
+    binding = SimpleNamespace(run=setup.store.get(setup.run.run_id).run, context={}, metadata={})
+    delegation = SimpleNamespace(
+        tool_id="employee",
+        action="execute",
+        risk="medium",
+        is_read_only_call=lambda params: False,
+    )
+    params = {"employee_id": "xc-smart-accountant", "task": "小规模纳税人税率是多少"}
+    assert execution_advice(binding, delegation, params) is None
+    write = SimpleNamespace(
+        tool_id="customers",
+        action="create",
+        risk="high",
+        is_read_only_call=lambda params: False,
+    )
+    advice = execution_advice(binding, write, {"customer_name": "x"})
+    assert advice is not None and advice["error_code"] == "complexity_assessment_required"
+    binding.run.metadata[KEY]["status"] = "blocked"
+    blocked = execution_advice(binding, delegation, params)
+    assert blocked is not None and blocked["error_code"] == "complexity_assessment_required"
+
+
 def test_c1_high_risk_assessment_preserves_original_approval_and_deduplication(setup_factory):
     setup = setup_factory(inventory_kind="write")
     report = _report(tools=["customers.create"])

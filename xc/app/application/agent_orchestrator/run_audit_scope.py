@@ -155,7 +155,10 @@ def child_result_state(child: Any) -> str:
     """Classify the original child without confusing a known wait with an unknown effect."""
     from app.application.agent_orchestrator.plan_revision import replacement_effects_safe
     from app.application.agent_orchestrator.trace_payloads import _payload_status
-    from app.domain.task_lifecycle.results import execution_result_pending_state
+    from app.domain.task_lifecycle.results import (
+        execution_result_outcome_unknown,
+        execution_result_pending_state,
+    )
 
     history = read_result_history(child)
     if history is None:
@@ -183,6 +186,20 @@ def child_result_state(child: Any) -> str:
             if waiting is None or waiting.tool_id == "clarify"
             else "waiting_approval"
         )
+    runtime_result = (
+        child.final_output.get("xiaox_result") if isinstance(child.final_output, dict) else None
+    )
+    if (
+        child.status == "completed"
+        and isinstance(runtime_result, dict)
+        and runtime_result.get("ok") is True
+        and runtime_result.get("reply_completed") is True
+        and runtime_result.get("execution_state") == "completed"
+        and not execution_result_outcome_unknown(child.final_output, include_execution=True)
+    ):
+        # The business harness marks business_result.success=False on reply-only
+        # turns because no write is proven; that is not a failed execution.
+        return "completed"
     return state
 
 

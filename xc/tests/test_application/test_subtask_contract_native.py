@@ -40,6 +40,8 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
     options = getattr(request, "param", {})
     name = "原合同客户"
     task = f"创建{name}的新客户记录" if options.get("await_approval") else f"查询{name}的原业务记录"
+    if options.get("reply_mode"):
+        task = "小规模纳税人增值税征收率优惠一般是多少？请一句话简明回答"
     with state.actor.factory.begin() as db:
         PurchaseUnit.__table__.create(db.get_bind(), checkfirst=True)
         db.add(
@@ -152,6 +154,10 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
         else ["business_db.read"],
         "settings": state.settings,
     }
+    if options.get("reply_mode"):
+        state.actions = []
+        state.reply = "小规模纳税人增值税征收率一般为3%，现阶段减按1%。"
+        arguments["completion_mode"] = "auto"
     if options.get("discover_actions"):
         arguments.pop("allowed_actions")
     if options.get("staged"):
@@ -177,7 +183,9 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
         arguments["run_id"] = paused["run_id"]
         arguments["runtime_context"]["turn_id"] = "contract-native-child-resume"
     result = asyncio.run(gateway.run_runtime_task_async(**arguments))
-    assert result["business_completed"] is (not options.get("await_approval", False)), {
+    assert result["business_completed"] is (
+        not options.get("await_approval", False) and not options.get("reply_mode")
+    ), {
         key: result.get(key) for key in ("error_code", "exit_status", "error", "execution_state")
     }
     child = state.repository.get(result["run_id"])
@@ -220,7 +228,10 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
         assert child.status == "waiting_user"
         state.root, state.child = root, child
         return state
-    assert child.status == "completed" and child.metadata["subtask_contract"]
+    assert child.status == "completed" and child.metadata["subtask_contract"], {
+        key: child.final_output.get("xiaox_result", {}).get(key)
+        for key in ("error_code", "exit_status", "error", "execution_state", "goal_coverage")
+    } | {"error": child.error}
     assert root.metadata["child_results"][child.run_id]["contract_digest"]
     report = child.metadata["runtime_goal_verification"]
     state.pre_receipt = pre_receipt
@@ -238,12 +249,16 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
     )
     assert not model_unsettled(child.metadata["xiaox_runtime"])
     calls = child.metadata["xiaox_runtime"]["calls"]
-    assert len(calls) == 1
-    operation_id = next(iter(calls.values()))["child_run_id"]
-    operation = state.repository.get(operation_id)
-    assert operation.status == "completed" and len(operation.tool_calls) == 1
-    observed = operation.tool_calls[0].output["data"]
-    assert any(row["id"] == 410 and row["customer_name"] == name for row in observed), observed
+    if options.get("reply_mode"):
+        assert calls == {}
+        operation = child
+    else:
+        assert len(calls) == 1
+        operation_id = next(iter(calls.values()))["child_run_id"]
+        operation = state.repository.get(operation_id)
+        assert operation.status == "completed" and len(operation.tool_calls) == 1
+        observed = operation.tool_calls[0].output["data"]
+        assert any(row["id"] == 410 and row["customer_name"] == name for row in observed), observed
 
     def forbidden(*_args, **_kwargs):
         pytest.fail("native receipt verification replayed a tool or model review")
@@ -584,3 +599,63 @@ def test_native_child_never_accepts_incomplete_or_damaged_original_evidence(
     assert receipt["success"] is False and receipt["execution_state"] == "unknown"
     assert receipt["final_output"] == {} and receipt["requires_reconciliation"] is True
     assert len(state.model_requests) == int(state.pre_receipt) and len(state.receipts) == 1
+
+
+@pytest.mark.parametrize("pre_receipt", [False], indirect=True)
+@pytest.mark.parametrize(
+    "completed_native_child",
+    [{"assignment": True, "parent_call": True, "reply_mode": True}],
+    indirect=True,
+)
+def test_native_reply_child_is_verified_and_not_poisoned_by_chat_delivery(
+    completed_native_child, monkeypatch
+):
+    from app.application.agent_orchestrator.run_audit_scope import child_result_state
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+    from app.application.ai_chat.queued_chat_delivery import (
+        queued_delivery_status,
+        reconcile_queued_chat_reply,
+    )
+
+    state = completed_native_child
+    repo = state.repository
+    child = repo.get(state.child.run_id)
+    assert child.status == "completed"
+    xr = child.final_output["xiaox_result"]
+    assert xr["ok"] is True and xr["reply_completed"] is True and xr["business_completed"] is False
+    assert child_result_state(child) == "completed"
+    assert native_child_result_verified(child, repo.get) is True
+    assert project_child_results(repo.get(state.root.run_id), repo.get)[child.run_id]["success"] is True
+
+    _root, report, evidence = _assignment_evidence(state)
+    assert report["accepted"] is True and report["status"] == "verified", report
+    assert evidence["business_effect_verified"] is True
+    assert evidence["verified_delivery"]["output"] == xr["output"]
+
+    # A delegated child delivers to its parent run, never to the user's chat turn ledger.
+    ctx = copy.deepcopy(child.metadata.get("runtime_context") or {})
+    ctx.update(
+        session_id="poisoned-chat-session",
+        conversation_id="poisoned-chat-session",
+        _conversation_revision=0,
+    )
+    child_ctx = repo.get(child.run_id)
+    child_ctx.metadata["runtime_context"] = ctx
+    repo.save(child_ctx)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+        lambda: repo,
+    )
+    assert get_agent_run_repository() is repo
+    assert (
+        reconcile_queued_chat_reply(ctx, "employee_internal_turn_never_a_user_turn", child.run_id)
+        is False
+    )
+    refreshed = repo.get(child.run_id)
+    assert not any(
+        row.get("state") == "failed"
+        for row in (refreshed.metadata.get("delivery_receipts") or {}).values()
+    )
+    assert queued_delivery_status(refreshed) is None
+    assert run_state_dimensions(refreshed)["delivery_status"] != "failed"
