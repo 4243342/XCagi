@@ -305,6 +305,49 @@ class TestRememberRunOutcome:
         assert "private" not in repr(proposal)
         assert proposal.kwargs["source"] == "workflow_observation"
 
+    def test_child_run_outcome_skips_user_chat_transcript_but_keeps_memory(self, write_targets):
+        actor, context, history, authority = write_targets
+        child_context = {k: v for k, v in context.items() if k != "session_id"}
+        child_context["parent_run_id"] = "run-parent-root"
+        authority.propose_memory_candidate.return_value = {
+            "success": True,
+            "candidate": {"status": "pending", "memory_id": "candidate-child"},
+        }
+        receipt = record_run_outcome(
+            user_id=str(actor.user_id),
+            context=child_context,
+            task="子任务原始请求",
+            summary="子任务交付已由原 SQL 与独立业务证据核验",
+            success=True,
+            session_id="history",
+            metadata={"run_id": "child-run-1", "feedback_id": "child-feedback-1"},
+            tool_calls=(("customers", "query"),),
+        )
+        history.save_turn.assert_not_called()
+        assert receipt["conversation_status"] == "skipped"
+        authority.propose_memory_candidate.assert_called_once()
+
+    def test_root_run_outcome_without_parent_still_writes_chat_transcript(self, write_targets):
+        actor, context, history, authority = write_targets
+        root_context = {k: v for k, v in context.items() if k != "session_id"}
+        authority.propose_memory_candidate.return_value = {
+            "success": True,
+            "candidate": {"status": "pending", "memory_id": "candidate-root"},
+        }
+        receipt = record_run_outcome(
+            user_id=str(actor.user_id),
+            context=root_context,
+            task="根任务请求",
+            summary="根任务最终答案",
+            success=True,
+            session_id="history",
+            metadata={"run_id": "root-run-1", "feedback_id": "root-feedback-1"},
+            tool_calls=(("customers", "query"),),
+        )
+        history.save_turn.assert_called_once()
+        assert receipt["conversation_status"] == "written"
+        authority.propose_memory_candidate.assert_called_once()
+
     def test_terminal_native_action_skips_discovery_but_mcp_refreshes(self):
         from app.application.agent_runtime.pipeline import _terminal_candidate
 
