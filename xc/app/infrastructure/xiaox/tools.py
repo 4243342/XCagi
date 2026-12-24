@@ -1129,6 +1129,12 @@ class XiaoxToolBridge:
         params = coerce_schema_scalars(spec.input_schema, params)
         if (spec.tool_id, spec.action) == ("products", "create") and "unit_price" in params and "price" not in params:
             params = {**{key: value for key, value in params.items() if key != "unit_price"}, "price": params["unit_price"]}
+        if (
+            (spec.tool_id, spec.action) == ("shipment_orders", "generate")
+            and params.get("unit_name")
+            and params.get("purchase_unit") == params["unit_name"]
+        ):
+            params = {key: value for key, value in params.items() if key != "purchase_unit"}
         if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
             params.get("target") == "desktop"
         ):
