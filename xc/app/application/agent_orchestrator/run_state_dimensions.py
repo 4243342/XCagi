@@ -45,8 +45,13 @@ def assert_no_active_success(run: AgentRun) -> None:
     if run.status not in SUCCEEDED_STATES:
         return
     active_steps = active_plan_steps(run, include_compensations=True)
+    local_calls = (
+        call
+        for call in run.tool_calls
+        if (call.metadata or {}).get("source") not in {"xiaox_child_receipt", "codex_child_receipt"}
+    )
     if any(step.status in {"running", "retrying"} for step in active_steps) or any(
-        call.status == "running" for call in run.tool_calls
+        call.status == "running" for call in local_calls
     ):
         raise LegacyTransitionError("成功终态不能包含仍在执行的步骤或工具调用")
 

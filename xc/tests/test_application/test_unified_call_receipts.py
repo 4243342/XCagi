@@ -590,3 +590,95 @@ def test_malformed_persisted_interruption_preserves_original_observation(key, ba
     assert compression["completed_count"] == 0
     assert compression["incomplete_count"] == compression["interrupted_count"] == 1
     assert run.to_dict() == before
+
+
+@pytest.mark.parametrize("source", ["xiaox_child_receipt", "codex_child_receipt"])
+def test_child_display_copy_does_not_block_completed_terminal(source):
+    from app.application.agent_orchestrator.run_state_dimensions import assert_no_active_success
+
+    run = _run()
+    run.status = "completed"
+    run.tool_calls = [
+        ToolCall("s0", "n0", "employee", "execute", status="completed", metadata={}),
+        ToolCall(
+            "s1",
+            "n1",
+            "employee",
+            "execute",
+            status="running",
+            metadata={"source": source, "child_run_id": "child-1", "child_call_id": "cc-1"},
+        ),
+    ]
+    assert_no_active_success(run)
+    receipts = project_call_receipts(run)
+    display = next(r for r in receipts if r["evidence"].get("display_only") is True)
+    assert display["verification"]["accepted"] is False
+
+
+def test_running_local_tool_call_still_blocks_completed_terminal():
+    from app.application.agent_orchestrator.run_state_dimensions import assert_no_active_success
+    from app.domain.task_lifecycle.adapters import LegacyTransitionError
+
+    for metadata in ({}, {"source": "tool_executor"}):
+        run = _run()
+        run.status = "completed"
+        run.tool_calls = [
+            ToolCall("s1", "n1", "employee", "execute", status="running", metadata=metadata)
+        ]
+        with pytest.raises(LegacyTransitionError, match="成功终态不能包含仍在执行的步骤或工具调用"):
+            assert_no_active_success(run)
+
+
+def test_running_child_display_projection_persists_completed_via_cas(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.infrastructure.xiaox.receipts import project_child_calls
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'runs.db'}")
+    try:
+        repo = SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
+        run = AgentRun(
+            user_id="owner",
+            message="delegate to accountant",
+            run_id="run-cas-display",
+            status="running",
+            metadata={"runtime_type": "xiaox", "runtime_context": {"tenant_id": "7"}},
+        )
+        previous = repo.save(run)
+        running_rows = [
+            {
+                "child_run_id": "child-run-1",
+                "receipt": {
+                    "tool_calls": [
+                        {
+                            "call_id": "call-child-1",
+                            "step_id": "s",
+                            "node_id": "n",
+                            "tool_id": "employee",
+                            "action": "execute",
+                            "params": {},
+                            "status": "running",
+                            "output": {},
+                            "error": "",
+                            "metadata": {},
+                        }
+                    ]
+                },
+            }
+        ]
+        project_child_calls(run, running_rows)
+        assert run.tool_calls[0].status == "running"
+        completed_rows = copy.deepcopy(running_rows)
+        completed_rows[0]["receipt"]["tool_calls"][0]["status"] = "completed"
+        completed_rows[0]["receipt"]["tool_calls"][0]["output"] = {"success": True}
+        project_child_calls(run, completed_rows)
+        # Display projection is immutable once recorded; its owner is the child run.
+        assert run.tool_calls[0].status == "running"
+
+        run.status = "completed"
+        assert repo.save_if_unchanged(run, previous) is True
+        assert repo.get(run.run_id).status == "completed"
+    finally:
+        engine.dispose()
