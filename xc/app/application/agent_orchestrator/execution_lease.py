@@ -117,7 +117,9 @@ class DurableExecutionLeaseMixin:
                     check_invocation_deadline()
                 # All dispatch, direct resume and safe retry paths share this lease.
                 # Recheck the frozen event policy after acquisition, before tools run.
-                from app.application.employee_runtime.triggers import recheck_employee_event_admission
+                from app.application.employee_runtime.triggers import (
+                    recheck_employee_event_admission,
+                )
 
                 if not recheck_employee_event_admission(run):
                     run.status = "blocked"

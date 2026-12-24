@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from app.domain.office_draft import (
     DRAFT,
     OFFICE_ACTION,
@@ -73,9 +72,9 @@ def original_scope(parent, request_key=None, *, approval_states=()):
 
 
 def bind_draft_claim(parent, calls, params, store):
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_settled_failure
     from app.infrastructure.xiaox.binding import XiaoxBindingError
     from app.infrastructure.xiaox.receipts import intermediate_artifact_records
-    from app.domain.task_lifecycle.agent_runtime_results import receipt_settled_failure
 
     proposal = draft_proposal(params)
     scope = original_scope(parent)

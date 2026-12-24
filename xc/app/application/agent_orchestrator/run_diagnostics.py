@@ -19,6 +19,8 @@ from app.application.agent_orchestrator.run_diagnostic_evidence import (
 )
 from app.application.agent_orchestrator.run_diagnostic_evidence import (
     diagnostic_digest as _digest,
+)
+from app.application.agent_orchestrator.run_diagnostic_evidence import (
     normalize_diagnostic_timestamp,
 )
 from app.application.agent_orchestrator.run_models import AgentRun

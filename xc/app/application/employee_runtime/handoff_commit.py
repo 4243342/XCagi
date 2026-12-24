@@ -10,7 +10,6 @@ from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_repository import (
@@ -31,6 +30,7 @@ from app.application.agent_orchestrator.tool_permission import (
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.employee_runtime.handoff_identity import load_identity_card
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.budget import AI_COST_BUDGET_KEYS, apply_ai_budget_metadata
 from app.domain.task_lifecycle.results import (
     execution_result_error,

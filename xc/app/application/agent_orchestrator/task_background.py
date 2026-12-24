@@ -63,7 +63,10 @@ def apply_approved_step(
     approval_claims: dict[str, Any] | None = None,
 ) -> None:
     """Apply an already validated approval without performing storage I/O."""
-    from app.application.agent_orchestrator.approval_grant import _params_hash, approval_receipt_claims
+    from app.application.agent_orchestrator.approval_grant import (
+        _params_hash,
+        approval_receipt_claims,
+    )
 
     updates = dict(runtime_context or {})
     # The chat card identifies the approval UI. Keep the original execution source.

@@ -22,12 +22,19 @@ from filelock import FileLock, Timeout
 
 from app.application import desktop_consent
 from app.desktop_automation.control_grounding import (
-    bind_text_target, bind_visual_target, button_names, new_button, read_new_button, validate_query,
+    bind_text_target,
+    bind_visual_target,
+    button_names,
+    new_button,
+    read_new_button,
+    validate_query,
 )
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
 from app.domain.autonomy.computer_use_policy import (
-    desktop_readback_failure, navigation_assertion, normalize_computer_effect,
+    desktop_readback_failure,
+    navigation_assertion,
+    normalize_computer_effect,
 )
 from app.domain.browser_receipt import evidence_hash as _fingerprint
 from app.utils.deployment import env_flag, is_desktop_mode

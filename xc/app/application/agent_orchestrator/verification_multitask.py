@@ -10,7 +10,6 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.verification_readback import _report, _scope_matches
 from app.application.employee_runtime.task_continuity import (
     SOURCE,
@@ -19,6 +18,7 @@ from app.application.employee_runtime.task_continuity import (
     load_employee_task_ledger,
     task_admission_origin,
 )
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 OPERATIONS = frozenset({"run_tools", "child_return", "chain"})

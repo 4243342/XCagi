@@ -1,18 +1,13 @@
 """Local 小X: match the wallet, use the bound model, reserve once, learn on readback only."""
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import os
 import re
-import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from app.application.agent_runtime.chat import xiaox_admin
-from app.application.agent_task_context import authorized_personal_memory_id
 from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_feature_isolation import SMART_CHAT, ai_feature_channel
 from app.application.modstore_conversation_app import request_model_scope
@@ -186,7 +181,9 @@ def reconcile_inbox(context, binding):
 
 async def owner_reply(request, context, binding, channel, event, message, history, approval=None):
     from app.application.ai_chat.compat.direct_reply import (
-        _decision, _messages, trusted_douyin_history,
+        _decision,
+        _messages,
+        trusted_douyin_history,
     )
     from app.application.ai_chat.compat.entry import execute_compat_chat
     from app.application.workflow.multimodal_user_content import is_visual

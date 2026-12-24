@@ -6,8 +6,8 @@ Persistence, source ownership and receipt readback remain with the orchestrator.
 import hmac
 
 from app.application.agent_orchestrator.business_action_ledger import _action_identity
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.mod_sdk.catalog_product_store import TOOL
 
 PRECLAIM_RECEIPT = "catalog_preclaim_finalization_v1"

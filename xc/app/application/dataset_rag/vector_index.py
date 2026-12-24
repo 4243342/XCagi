@@ -21,6 +21,7 @@ from app.infrastructure.rag.dataset_vector_index import (
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+
 class QueryEmbeddingMemo:
     """Single-turn reuse of successful query vectors; never reuse search results."""
 

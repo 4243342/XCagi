@@ -10,7 +10,6 @@ from typing import Any
 from sqlalchemy import Float, Integer, Numeric, select
 from sqlalchemy.orm import Session
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.elt.service_support import load_json
 from app.application.elt.targets.customer_product_support import CUSTOMER_MODEL_FIELDS
 from app.application.elt.targets.customer_products import CustomerProductsAdapter
@@ -31,6 +30,7 @@ from app.db.models.purchase import PurchaseOrder, PurchaseOrderItem, Supplier
 from app.db.models.purchase_unit import PurchaseUnit
 from app.db.models.shipment import ShipmentRecord
 from app.db.models.shipment_elt_fingerprint import ShipmentEltImportFingerprint
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 _ADAPTERS = {
     "customers": CustomerAdapter,

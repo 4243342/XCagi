@@ -300,11 +300,13 @@ def call_mcp_tool(
         }
     if config.browser and action not in BROWSER_OBSERVATIONS:
         try:
-            from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
             from app.application.agent_orchestrator.verification_surface import (
                 execution_surface_binding,
             )
             from app.application.tools.surface_authority import require_surface_authority
+            from app.domain.task_lifecycle.agent_runtime_contract import (
+                canonical_digest as canonical_hash,
+            )
 
             _actor, run = require_surface_authority(
                 tool_id, action, arguments, runtime_context or {}, approval_required=True

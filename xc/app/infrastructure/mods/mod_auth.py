@@ -192,7 +192,6 @@ class ModContextMiddleware:
                         is_mod_visible_for_enterprise,
                         sync_entitlements_for_session,
                     )
-
                     from app.mod_sdk.product_skus import resolve_product_sku
 
                     if personal_plan or resolve_product_sku() == "personal" or enterprise_mod_filter_active():

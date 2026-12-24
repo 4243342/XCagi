@@ -94,8 +94,15 @@ async def resolve_contacts(context, binding, names):
     if key in _calls or not waiter or waiter.done():
         return None
     task = secrets.token_hex(16)
-    payload = json.dumps(dict(tool=NAME, id=task, scope=binding, kind="contacts", check=True,
-                              target=json.dumps(names, ensure_ascii=False), issued=int(time.time()*1000)))
+    payload = json.dumps({
+        "tool": NAME,
+        "id": task,
+        "scope": binding,
+        "kind": "contacts",
+        "check": True,
+        "target": json.dumps(names, ensure_ascii=False),
+        "issued": int(time.time() * 1000),
+    })
     try:
         result = await _dispatch(key, waiter, task, payload)
         if result.get("state") != "contacts":
@@ -131,9 +138,15 @@ async def execute(request, context, message, command):
     if not turn or key in _calls or not waiter or waiter.done():
         return "offline", "抖音接待未连接或正在处理其他关注请求。未操作。"
     task = secrets.token_hex(16)
-    payload = json.dumps(dict(tool=NAME, id=task, scope=binding, kind=kind, target=target, check=check,
-                              issued=int(time.time() * 1000)),
-                         ensure_ascii=False, separators=(",", ":"))
+    payload = json.dumps({
+        "tool": NAME,
+        "id": task,
+        "scope": binding,
+        "kind": kind,
+        "target": target,
+        "check": check,
+        "issued": int(time.time() * 1000),
+    }, ensure_ascii=False, separators=(",", ":"))
     with closing(connect()) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS follows (
             scope TEXT, turn TEXT, target TEXT, state TEXT, reply TEXT, PRIMARY KEY(scope,turn))""")

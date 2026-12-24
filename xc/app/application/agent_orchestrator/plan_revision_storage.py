@@ -118,7 +118,6 @@ def prepare_plan_revision(
     previous: AgentRun, revision: PlanRevision, *, selection_id: str | None = None
 ) -> AgentRun:
     """Build an immutable-evidence candidate; publication still requires CAS."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.plan_revision import (
         PlanRevisionError,
@@ -130,6 +129,7 @@ def prepare_plan_revision(
     )
     from app.application.agent_orchestrator.result_verification import verification_blocked
     from app.application.workflow.workflow_types import plan_from_dict, plan_to_dict
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     if previous.status not in {"failed", "timed_out", "blocked"}:
         raise PlanRevisionError(
@@ -256,12 +256,12 @@ def prepare_plan_revision(
 
 def validate_revision_update(run: AgentRun, previous: AgentRun) -> None:
     """Recompute graph and authority from the locked original, never trust a flag."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.plan_revision import PlanRevision
     from app.application.agent_orchestrator.redecomposition import (
         validate_redecomposition_candidate,
     )
     from app.application.workflow.workflow_types import plan_from_dict
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     state = run.metadata.get("plan_revision") or {}
     old_history = (previous.metadata.get("plan_revision") or {}).get("history") or []
@@ -550,7 +550,9 @@ def preserve_revision_evidence(
         ):
             raise WorkerLeaseLost("original effects require reconciliation before tool admission")
     if version < old_version:
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
 
         calls = {call.call_id: call for call in previous.tool_calls}
         incoming = list(run.tool_calls)
@@ -616,7 +618,9 @@ def preserve_revision_evidence(
             raise ValueError(
                 "active plan can only change in an atomic revision or verified input resolution"
             )
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
 
         run.metadata["plan_sha256"] = canonical_hash(run.metadata["plan"])
     run.metadata["plan_revision"] = state

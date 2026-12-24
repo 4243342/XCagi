@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from app.domain.dataset_rag.metadata_condition import CONDITION, compile_condition
+from app.domain.dataset_rag.vector_similarity import cosine_similarity
 from app.infrastructure.rag.hybrid_retriever import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.path_io.external_sqlite import connect_sqlite
-from app.domain.dataset_rag.vector_similarity import cosine_similarity
 
 logger = logging.getLogger(__name__)
 

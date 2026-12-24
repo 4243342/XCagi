@@ -19,6 +19,8 @@ from typing import Any
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, build_tool_specs_v2
 from app.application.capability_search_terms import (
     ACTION_CONCEPTS as _ACTION_CONCEPTS,
+)
+from app.application.capability_search_terms import (
     DOMAIN_CONCEPTS as _DOMAIN_CONCEPTS,
 )
 from app.application.workflow.tool_profile import RETIRED_PLANNER_TOOLS

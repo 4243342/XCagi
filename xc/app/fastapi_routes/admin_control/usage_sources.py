@@ -14,7 +14,6 @@ from typing import Any, TextIO
 
 from app.application.admin_control.protocols import ErrorPolicy
 
-
 _CODEX_CACHE_READ_LIMIT = 1024 * 1024
 _CODEX_CACHE_MAX_ENTRIES = 1024
 _CodexFileUsage = tuple[tuple[int, int, int, int, int], dict[str, dict[str, int]], bool, bool]

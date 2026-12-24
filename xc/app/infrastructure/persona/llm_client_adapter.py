@@ -23,12 +23,11 @@ class PersonaLlmClient:
     def _call_sync(self, messages: list[dict]) -> dict[str, Any]:
         from openai import APIConnectionError, APITimeoutError
 
+        from app.application.workflow.multimodal_user_content import messages_have_image_parts
         from app.infrastructure.llm.client import (
             get_openai_compatible_client,
             resolve_chat_model,
         )
-
-        from app.application.workflow.multimodal_user_content import messages_have_image_parts
 
         client = get_openai_compatible_client()
         # Let the authenticated account resolve its signed vision route before selecting a text model.

@@ -69,7 +69,6 @@ class CanonicalEmployeeBackend:
 
     def execute(self, work: EmployeeWork, run_id: int) -> JsonObject:
         from app.application.admin_control.employee_run import _scope
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.run_models import AgentStep
         from app.application.agent_orchestrator.tool_executor import execute_with_tool_deadline
         from app.application.agent_orchestrator.tool_spec import (
@@ -77,6 +76,9 @@ class CanonicalEmployeeBackend:
             get_tool_action_spec,
         )
         from app.application.employee_runtime.executor import execute_employee_task_local
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
 
         class LocalInvocation:
             def execute(self, _step: AgentStep, *, runtime_context: JsonObject) -> JsonObject:

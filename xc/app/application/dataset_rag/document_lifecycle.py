@@ -11,6 +11,8 @@ from typing import Any
 from app.application.dataset_rag import document_readback
 from app.application.dataset_rag.access_policy import (
     DATASET_READ_PERMISSION as DATASET_READ_PERMISSION,
+)
+from app.application.dataset_rag.access_policy import (
     DATASET_WRITE_PERMISSION,
     _coerce_access_context,
     _ensure_dataset_permission,
@@ -21,10 +23,12 @@ from app.application.dataset_rag.chunk_context import section_metadata_batch
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
     document_object_visible,
-    document_read_filter as document_read_filter,
     document_replacement_denial,
     document_visible_to,
     normalize_document_acl,
+)
+from app.application.dataset_rag.document_acl import (
+    document_read_filter as document_read_filter,
 )
 from app.application.dataset_rag.document_parser import DocumentParser, persist_chunk_config
 from app.application.dataset_rag.document_readback import (
@@ -38,12 +42,16 @@ from app.application.dataset_rag.models import (
     DatasetDocument,
     _clean_key,
     _DatasetState,
-    _document_text_locked as _document_text_locked,
-    _resolve_document_for_version as _resolve_document_for_version,
     _resolve_document_version,
     _stable_document_id,
     _utc_now_iso,
     chunk_key,
+)
+from app.application.dataset_rag.models import (
+    _document_text_locked as _document_text_locked,
+)
+from app.application.dataset_rag.models import (
+    _resolve_document_for_version as _resolve_document_for_version,
 )
 from app.application.dataset_rag.repository import (
     DatasetRepository,

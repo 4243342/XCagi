@@ -140,6 +140,7 @@ async def stream_chat_completion_async(
 ):
     import asyncio
     from contextlib import aclosing
+
     from app.application.market_llm import streaming
 
     guarded = "_prepared_chat_route" in kwargs

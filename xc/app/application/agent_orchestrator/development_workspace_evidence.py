@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-
 _MAX_BYTES = 2 * 1024 * 1024
 
 

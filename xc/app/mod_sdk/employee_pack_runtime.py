@@ -153,7 +153,6 @@ def _implicit_pack_key(
     path: str, inputs: dict[str, Any], employee_id: str, context: dict[str, Any]
 ) -> str:
     from app.application.admin_control.employee_run import read_employee_receipt
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.employee_runtime.loader import load_employee_pack_from_disk
     from app.application.employee_runtime.office_workers import is_trusted_workbook_pack
@@ -162,6 +161,7 @@ def _implicit_pack_key(
         office_reader_source,
         workflow_file_snapshot,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     key = "pack_" + canonical_hash([path, inputs])
     source = office_reader_source(inputs)
@@ -275,7 +275,9 @@ def run_employee_pack_request(
                 source = "employee_pack"
                 key = key or _implicit_pack_key(request.url.path, inputs, employee_id, context)
             else:
-                from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+                from app.domain.task_lifecycle.agent_runtime_contract import (
+                    canonical_digest as canonical_hash,
+                )
 
                 mod_id, execute = member
                 source = "workflow_mod_employee"

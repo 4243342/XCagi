@@ -89,13 +89,13 @@ class CompatStream:
         if context.get("kitten_analyzer"):
             await self.fast_paths.prepare_online(request, body, context)
         tier = ai_tier or self.resolve_tier(request)
+        from app.infrastructure.chat_stream_lifetime import StreamLifetime, current_lifetime
+
+        from .direct_reply import _failure, direct_reply
         from .helpers import (
             _xcagi_chat_timeout_seconds,
             _xcagi_stream_idle_notice_seconds,
         )
-        from app.infrastructure.chat_stream_lifetime import StreamLifetime, current_lifetime
-
-        from .direct_reply import _failure, direct_reply
 
         loop = asyncio.get_running_loop()
         idle = _xcagi_chat_timeout_seconds()

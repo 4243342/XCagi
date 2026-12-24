@@ -16,7 +16,6 @@ from typing import Any, TypeVar
 
 from anyio import CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
-
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 

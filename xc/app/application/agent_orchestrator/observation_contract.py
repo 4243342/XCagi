@@ -11,11 +11,11 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_events import RunEvent, events_after
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.task_context import task_context_of
 from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.observation import PROTOCOL as PROTOCOL
 from app.domain.task_lifecycle.observation import Classification as Classification
 from app.domain.task_lifecycle.observation import Observation as Observation

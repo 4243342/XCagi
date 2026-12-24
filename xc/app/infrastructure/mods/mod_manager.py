@@ -33,6 +33,8 @@ from .management.discovery import DiscoveryPorts, ModDiscovery
 from .management.http_routes import EmployeeRouteResult, HttpPorts, ModHttpRoutes
 from .management.industry_entries import (
     ENTRY as INDUSTRY_BUSINESS_ENTRY,
+)
+from .management.industry_entries import (
     IndustryBusinessEntry,
     load_industry_business_entry,
 )

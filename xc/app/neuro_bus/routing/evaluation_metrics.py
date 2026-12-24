@@ -9,7 +9,6 @@ from typing import Any
 from app.infrastructure.neuro_learning import digest, logged_propensity, valid_features
 from app.neuro_bus.routing.policy_nn import learning_sample_sha256
 
-
 PROCESSORS = {"reflex": 0, "subconscious": 1, "conscious": 2}
 
 

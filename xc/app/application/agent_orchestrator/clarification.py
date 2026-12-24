@@ -112,8 +112,8 @@ def _workbook_pair_question(target: AgentStep, detail: dict[str, Any]) -> bool:
 
 
 def _control_binding(run: AgentRun, step: AgentStep) -> dict[str, Any]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import _scope
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     return {
         "scope": _scope(run, run.metadata.get("runtime_context") or {}),
@@ -134,8 +134,8 @@ def control_verification_report(run: AgentRun, step: AgentStep) -> dict[str, Any
         or any(call.step_id == step.step_id for call in run.tool_calls)
     ):
         return None
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import PROTOCOL
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     try:
         expected = _control_binding(run, step)

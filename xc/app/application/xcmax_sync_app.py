@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -52,7 +52,7 @@ def pull_from_remote(*, remote_host: str, remote_port: int, **kwargs: Any) -> An
     result = _pull(remote_host=remote_host, remote_port=remote_port, **kwargs)
     # A confirmed empty page proves contact, but must never advance the business cursor.
     SyncDb.write_meta("peer_pull", {
-        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "ok": "error" not in result,
         "host": remote_host,
         "port": remote_port,

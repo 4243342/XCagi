@@ -6,7 +6,6 @@ import copy
 import os
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.result_verification import (
     _accepted_report_valid,
     latest_step_call,
@@ -14,6 +13,7 @@ from app.application.agent_orchestrator.result_verification import (
 )
 from app.application.agent_orchestrator.run_models import active_plan_steps
 from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 from app.infrastructure.xiaox.receipts import read_call_receipt
 

@@ -45,11 +45,11 @@ def preserve_catalog_run_authority(db, run, previous) -> bool:
     if not catalog(run) and not catalog(previous):
         return False
     from app.application.agent_orchestrator.approval_grant import _EVIDENCE_KEY
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.catalog_product_edit import (
         journal,
         validate_host_operation,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
     origin = previous if previous is not None else run

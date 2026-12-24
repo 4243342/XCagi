@@ -11,8 +11,8 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.enterprise_cognition.goals import GoalBindingError, metric_value
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 # Only existing, actor-authorized ERP authorities may be sampled here.
 # External systems must remain unconnected until their own source adapters are proven.

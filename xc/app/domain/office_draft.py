@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 OFFICE_ACTION = ("generate_office_document", "execute")
 DRAFT = "draft_publication"
 VERSION_SCHEMA = {
@@ -106,6 +105,7 @@ def content_digest(draft: dict) -> str:
 
 def verify_document_content(content, proposal):
     from io import BytesIO
+
     from docx import Document
 
     document = Document(BytesIO(content))

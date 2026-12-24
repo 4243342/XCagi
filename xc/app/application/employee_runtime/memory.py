@@ -20,8 +20,8 @@ from langchain_core.messages import trim_messages
 
 from app.domain.conversation.message_visibility import EMPLOYEE_MEMORY_SOURCE, is_employee_memory
 from app.domain.employee.memory_scope import MemoryScope, has_employee_run_source
-from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.runtime_integrity import clear_runtime_issue, record_runtime_issue
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 

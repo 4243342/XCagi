@@ -68,7 +68,7 @@ def sync_wechat_memory(
         return
     scene = f"微信群「{contact}」" if is_group else f"微信好友「{contact}」"
     digest = hashlib.sha256(
-        f"{context.get('turn_id') or ''}:{contact}".encode("utf-8")
+        f"{context.get('turn_id') or ''}:{contact}".encode()
     ).hexdigest()
     with ai_feature_channel(SMART_CHAT):
         get_user_memory_service().propose_memory_candidate(
@@ -93,8 +93,8 @@ def sync_wechat_memory(
 
 
 async def generate_reply(request: Any, context: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
-    from app.application.ai_chat.compat.models import XcagiCompatChatBody
     from app.application.ai_chat.compat.entry import execute_compat_chat
+    from app.application.ai_chat.compat.models import XcagiCompatChatBody
 
     message = str(body.get("message") or "").strip()
     contact = str(body.get("contact") or "对方").strip()[:80] or "对方"

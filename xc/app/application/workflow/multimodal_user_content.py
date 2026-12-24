@@ -10,9 +10,9 @@ import base64
 import binascii
 import io
 import logging
-from itertools import islice
 import re
 from collections.abc import Callable
+from itertools import islice
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS

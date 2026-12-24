@@ -28,7 +28,8 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
     from app.infrastructure.auth.agent_mod_scope import (
         AgentModAuthorizationError,
         _bound_actor,
-        company_control_session, primary_admin,
+        company_control_session,
+        primary_admin,
     )
     from app.infrastructure.auth.tenant_context import is_platform_admin
 
@@ -92,7 +93,10 @@ def _counts(value: Any, keys: tuple[str, ...]) -> dict[str, int]:
 
 async def _read(path: str, authorization: str) -> dict[str, Any]:
     from app.application.market_account import _market_http_timeout, _proxy_json
-    from app.application.tool_execution_deadline import check_invocation_deadline, remaining_invocation_seconds
+    from app.application.tool_execution_deadline import (
+        check_invocation_deadline,
+        remaining_invocation_seconds,
+    )
 
     # HTTPX bounds each idle socket operation. A caller may own a tighter deadline.
     check_invocation_deadline()

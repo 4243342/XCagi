@@ -12,6 +12,8 @@ from app.application.agent_runtime.verification_budget import JOB_KEY, verificat
 from app.domain.task_lifecycle.agent_runtime_results import (
     hierarchy_goal_feedback,
     hierarchy_review_state,
+)
+from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_verified as _receipt_verified,
 )
 from app.infrastructure.experience_readback import EXPERIENCE_SLOTS as _EXPERIENCE_SLOTS

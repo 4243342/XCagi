@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.elt.service_support import load_json
 from app.application.elt.targets.dynamic import (
     PARTITION_MARKER,
@@ -13,6 +12,7 @@ from app.application.elt.targets.dynamic import (
     _usable_dedupe_keys,
 )
 from app.db.models.elt import EltDynamicRow, EltDynamicTable
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 
 def verify_dynamic_effects(db, native, rows, receipt) -> dict:

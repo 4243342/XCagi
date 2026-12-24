@@ -452,15 +452,15 @@ def consume_entity_event(event, *, service=None) -> bool:
     request_token = set_current_http_request(None)
     try:
         service = service or get_projection_service()
-        event_scope = dict(
-            tenant_id=int(str(tenant)),
-            mod_id=mod_id,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            event_id=str(event.metadata.event_id),
-            event_at=float(event.metadata.timestamp),
-            source=definition.source,
-        )
+        event_scope = {
+            "tenant_id": int(str(tenant)),
+            "mod_id": mod_id,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "event_id": str(event.metadata.event_id),
+            "event_at": float(event.metadata.timestamp),
+            "source": definition.source,
+        }
         invalidated = service.invalidate(**event_scope)
         if (
             event.event_type == "enterprise.entity_changed"

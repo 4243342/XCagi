@@ -8,7 +8,6 @@ import ctypes.util
 import hashlib
 import importlib
 import io
-import math
 import os
 import platform
 import re
@@ -19,17 +18,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PIL import ImageChops
-
 from app.desktop_automation import (
     control_grounding,
     macos_capture,
     macos_controls,
     windows_controls,
 )
-from app.desktop_automation.drivers import MacDriver
-from app.utils.operational_errors import BOUNDARY_ERRORS
-
 from app.desktop_automation.computer_desktop_helpers import (
     _COORDINATE_ACTIONS,
     _FIELDS,
@@ -40,6 +34,8 @@ from app.desktop_automation.computer_desktop_helpers import (
     _same_observation,
     _screen_change,
 )
+from app.desktop_automation.drivers import MacDriver
+from app.utils.operational_errors import BOUNDARY_ERRORS
 
 
 def _capture_allowed() -> None:

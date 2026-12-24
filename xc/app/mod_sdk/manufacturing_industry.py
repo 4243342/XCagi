@@ -18,6 +18,7 @@ from app.application.manufacturing_batch_evidence import (
     read_batch_evidence,
     read_expiry_candidates,
 )
+from app.application.tenant_workspace_prefs import enterprise_intelligence_scope
 from app.domain.app_pure.manufacturing_industry_rules import (
     furniture_material_estimate,
     lot_evidence_gaps,
@@ -26,7 +27,6 @@ from app.domain.app_pure.manufacturing_industry_rules import (
     scale_material_plan,
     textile_variant_plan,
 )
-from app.application.tenant_workspace_prefs import enterprise_intelligence_scope
 from app.infrastructure.auth.dependencies import require_permission
 from app.infrastructure.mods.mod_auth import get_mod_context
 from app.mod_sdk.industry_handover import lookup

@@ -11,7 +11,6 @@ import copy
 from collections import Counter
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.plan_revision import PlanRevision, PlanRevisionError
 from app.application.agent_orchestrator.result_verification import (
     latest_step_call,
@@ -22,6 +21,7 @@ from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
 from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
 from app.application.workflow.workflow_types import PlanGraph, step_plan_nodes
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import execution_result_outcome_unknown
 
 

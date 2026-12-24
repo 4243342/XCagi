@@ -92,7 +92,10 @@ def _execute_job_task(
         SQLAlchemyTaskExecutionRepository,
     )
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
-    from app.application.employee_runtime.scheduler_canonical import read_occurrence, submit_occurrence
+    from app.application.employee_runtime.scheduler_canonical import (
+        read_occurrence,
+        submit_occurrence,
+    )
 
     context = dict(runtime_context or {})
     registration_generation = str(context.pop("_cron_registration_generation", "") or "")
@@ -108,7 +111,9 @@ def _execute_job_task(
 
         reason = "life_actor_unavailable"
         try:
-            from app.application.employee_runtime.scheduler_canonical import renew_registered_context
+            from app.application.employee_runtime.scheduler_canonical import (
+                renew_registered_context,
+            )
 
             if not user_id:
                 raise ValueError(reason)
@@ -135,7 +140,8 @@ def _execute_job_task(
                 execution={"outcome": "not_executed", "committed": False},
             )
     from app.application.admin_control.duty_dispatch import (
-        management_dispatch_target, platform_employee_actor,
+        management_dispatch_target,
+        platform_employee_actor,
     )
 
     platform_job = management_dispatch_target(job.employee_id) and platform_employee_actor(context)
@@ -328,15 +334,19 @@ def _tick_still_active(configured, original_due):
 
 
 def _automatic_tick(job, configured, original_due, repository, dependencies, candidates=None):
+    from copy import copy
+
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
     from app.application.employee_runtime.scheduler_admission import observe_discovery
-    from copy import copy
-    from app.application.employee_runtime.scheduler_scoped_admission import observe_scoped, scoped_status
     from app.application.employee_runtime.scheduler_canonical import (
         read_occurrence,
         registered_contexts,
         renew_registered_context,
+    )
+    from app.application.employee_runtime.scheduler_scoped_admission import (
+        observe_scoped,
+        scoped_status,
     )
 
     # Once SQL admission has been deferred, keep its identity across daily boundaries.

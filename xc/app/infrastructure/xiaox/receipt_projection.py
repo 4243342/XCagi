@@ -28,7 +28,6 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     classify_runtime_result,
     model_unsettled,
     receipt_state,
-    receipt_verified,
     runtime_failure_diagnostics,
 )
 from app.domain.task_lifecycle.verification_schedule import valid_recovery_time

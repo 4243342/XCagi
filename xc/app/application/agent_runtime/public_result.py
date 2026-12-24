@@ -10,7 +10,6 @@ from app.application.agent_runtime.goal_admission import RUNTIME_PRIVATE_KEYS as
 from app.domain.office_draft import DRAFT
 from app.domain.task_lifecycle.agent_runtime_results import base_runtime_result
 
-
 _LITE_RUN_METADATA_KEYS = frozenset(
     {
         "task_context",

@@ -15,11 +15,11 @@ from graphlib import TopologicalSorter
 from typing import Any
 
 from app.application.agent_orchestrator.trace_observation import (
+    TRACE_QUALITY_PROTOCOL,
     _dict,
     _goal_result,
     _plan_valid,
     _request_identity,
-    TRACE_QUALITY_PROTOCOL,
     grade_trace,
     inspect_observation,
     original_goal_receipt_rows,

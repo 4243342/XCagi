@@ -25,7 +25,6 @@ from app.security.refresh_tokens import (
     consume_refresh_jti,
     live_token_session_user,
 )
-
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)

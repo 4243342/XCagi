@@ -324,15 +324,15 @@ class TraceStore:
     ) -> dict[str, Any]:
         from app.security.jwt_signing_key import resolve_jwt_signing_key
 
-        filters = dict(
-            trace_id=trace_id,
-            model=model,
-            status=status,
-            tenant_id=tenant_id,
-            since=since,
-            until=until,
-            has_guardrail_block=has_guardrail_block,
-        )
+        filters = {
+            "trace_id": trace_id,
+            "model": model,
+            "status": status,
+            "tenant_id": tenant_id,
+            "since": since,
+            "until": until,
+            "has_guardrail_block": has_guardrail_block,
+        }
         scope = hashlib.sha256(json.dumps(filters, sort_keys=True).encode()).hexdigest()
         snapshot = None
         before = None

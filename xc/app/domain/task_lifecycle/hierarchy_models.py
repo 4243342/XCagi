@@ -5,7 +5,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
-
 PROTOCOL = "xcmax.hierarchy.v1"
 MAX_DEPTH = 8
 MAX_NODES = 128

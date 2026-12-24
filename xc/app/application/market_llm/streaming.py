@@ -11,16 +11,16 @@ from typing import Any
 
 import httpx
 
-from app.application.tool_execution_deadline import (
-    check_invocation_deadline,
-    remaining_invocation_seconds,
-)
-from app.infrastructure.chat_stream_lifetime import check_stream_active, owned_model_read
 from app.application.market_llm.responses import (
     _normalize_stream_choice,
     _platform_stream_payload_to_openai_chunk,
     _to_openai_object,
 )
+from app.application.tool_execution_deadline import (
+    check_invocation_deadline,
+    remaining_invocation_seconds,
+)
+from app.infrastructure.chat_stream_lifetime import check_stream_active, owned_model_read
 from app.infrastructure.modstore_transport import safe_route_metadata
 
 from .completions import (

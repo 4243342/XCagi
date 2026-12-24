@@ -4,7 +4,6 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, time
 
-
 _DATE_RE = re.compile(r"(20\d{2}|\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})")
 
 

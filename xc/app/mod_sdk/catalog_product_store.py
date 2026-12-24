@@ -10,7 +10,6 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.catalog_product_worker import TOOL
 from app.application.elt.batch_owned_source import OwnedSqlSessions
 from app.application.elt.batch_price_sources import price_value
@@ -25,6 +24,7 @@ from app.db.models.owned_source import EltPriceDimension, ProductPriceHistory
 from app.db.models.product import Product
 from app.db.models.purchase_unit import PurchaseUnit
 from app.db.models.workflow import WorkflowPlan
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.tenant_scope import tenant_scope
 from app.mod_sdk.owned_price_catalog import CatalogPurpose
 

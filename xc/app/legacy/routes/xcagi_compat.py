@@ -16,8 +16,8 @@ from app.fastapi_routes.domains.conversation.history_routes import (
 )
 from app.fastapi_routes.domains.customer.customer_routes import router as customer_router
 from app.fastapi_routes.domains.misc.misc_routes import router as misc_router
-from app.fastapi_routes.domains.template.template_routes import router as template_router
 from app.fastapi_routes.domains.product.catalog_routes import router as product_compat_router
+from app.fastapi_routes.domains.template.template_routes import router as template_router
 from app.neuro_bus.bus import get_neuro_bus
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

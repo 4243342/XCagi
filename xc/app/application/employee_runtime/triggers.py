@@ -188,7 +188,10 @@ def bind_employee_event(
     )
 
     data = {k: v for k, v in payload.items() if k != EVENT_RECEIPT}
-    from app.application.admin_control.duty_dispatch import management_dispatch_target, platform_employee_actor
+    from app.application.admin_control.duty_dispatch import (
+        management_dispatch_target,
+        platform_employee_actor,
+    )
 
     platform = platform_employee_actor(runtime_context) if not runtime_context.get("tenant_id") else False
     if (not runtime_context.get("tenant_id") and not platform) or validate_actor_context(runtime_context):

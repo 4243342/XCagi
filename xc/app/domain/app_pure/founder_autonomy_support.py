@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Iterable
 
-from app.utils.scalars import coerce_float as _as_float
 from app.utils.scalars import coerce_int as _as_int
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -72,7 +72,7 @@ def change_plan(conn, contract, entities, entity, row, body, resolve, actor_id):
     receipt = {
         "revision": body.revision + 1,
         "changed_by": actor_id,
-        "changed_at": datetime.now(timezone.utc).isoformat(),
+        "changed_at": datetime.now(UTC).isoformat(),
         "before": {key: current[key] for key in changed},
         "after": {key: values[key] for key in changed},
     }

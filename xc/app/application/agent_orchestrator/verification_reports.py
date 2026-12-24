@@ -13,7 +13,6 @@ from app.application.agent_orchestrator.artifact_files import (
     compare_run_file_table,
     read_verified_run_file,
 )
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.verification_readback import _files, _report
 from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
 from app.domain.shared_services.report_service import (
@@ -21,6 +20,7 @@ from app.domain.shared_services.report_service import (
     report_source_ambiguous,
     resolve_report_type,
 )
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 

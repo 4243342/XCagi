@@ -114,7 +114,10 @@ def checked_output(params, output):
 
 
 def dispatch_or_read(params: dict, context: dict) -> dict:
-    from app.application.admin_control.duty_dispatch import dispatch_management_employee, reserved_employee_child
+    from app.application.admin_control.duty_dispatch import (
+        dispatch_management_employee,
+        reserved_employee_child,
+    )
     from app.application.admin_control.employee_run import employee_task_id, read_employee_receipt
     from app.application.agent_orchestrator.result_verification import _accepted_report_valid
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository

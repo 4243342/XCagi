@@ -406,8 +406,8 @@ def registered_compensation_steps(run: AgentRun) -> list[Any]:
     ]
     if not admissions:
         return []
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import _binding_valid, _scope
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     planned = {node.get("node_id") for node in (run.metadata.get("plan") or {}).get("nodes", [])}
     steps = {step.step_id: step for step in run.steps}
@@ -486,9 +486,9 @@ def execute_authorized_compensation(
     reconcile_only: bool = False,
 ) -> dict[str, Any]:
     """Undo is a new action, not authority inherited from an approved create."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.agent_orchestrator.tool_spec import validate_tool_call
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
 
     if run.status != "failed":

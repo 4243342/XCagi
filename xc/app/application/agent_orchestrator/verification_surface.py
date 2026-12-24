@@ -142,9 +142,9 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                     exclude_none=True
                 )
             elif step.params.get("target") == "desktop":
-                from app.domain.autonomy.computer_use_policy import navigation_assertion
                 from app.application.desktop_file_readback import output_file_condition
                 from app.application.desktop_sales_readback import sales_transition
+                from app.domain.autonomy.computer_use_policy import navigation_assertion
 
                 if isinstance(verification, dict) and set(verification) == {"new_button"}:
                     scope = "new_native_button"

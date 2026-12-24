@@ -11,7 +11,7 @@ import re as re
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace as SimpleNamespace
 from typing import Any, Dict, List, Optional, Self
@@ -26,12 +26,20 @@ from app.application.market_llm import (
     multimodal,
     responses,
     routing,
-    streaming,
 )
 from app.application.market_llm.authentication import _strip_bearer_prefix as _strip_bearer_prefix
 from app.application.market_llm.catalog import _VISION_HINT_RE as _VISION_HINT_RE
 from app.application.market_llm.catalog import (
     _catalog_model_vision_support as _catalog_model_vision_support,
+)
+from app.application.market_llm.openai_client import (
+    ModstoreOpenAICompatibleClient,
+)
+from app.application.market_llm.openai_client import (
+    _ModstoreOpenAIChat as _ModstoreOpenAIChat,
+)
+from app.application.market_llm.openai_client import (
+    _ModstoreOpenAICompletions as _ModstoreOpenAICompletions,
 )
 from app.application.market_llm.protocols import (
     ChatInput,
@@ -48,11 +56,6 @@ from app.infrastructure import modstore_transport as _transport
 from app.infrastructure.llm.modstore_chat_failover import is_market_chat_failoverable
 from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
-from app.application.market_llm.openai_client import (
-    ModstoreOpenAICompatibleClient,
-    _ModstoreOpenAIChat as _ModstoreOpenAIChat,
-    _ModstoreOpenAICompletions as _ModstoreOpenAICompletions,
-)
 from .stream_content_guard import _stream_payload_has_content
 
 logger = logging.getLogger(__name__)
@@ -871,7 +874,9 @@ class ModstorePlatformAdapter:
         model: str | None = None,
         **kwargs,
     ) -> Iterator[str]:
-        from app.application.market_llm.adapter_helpers import stream_chat_completion_sync as _stream_sync
+        from app.application.market_llm.adapter_helpers import (
+            stream_chat_completion_sync as _stream_sync,
+        )
 
         yield from _stream_sync(self, messages, temperature, max_tokens, provider, model, kwargs)
 
@@ -964,13 +969,17 @@ class ModstorePlatformAdapter:
 
 
 def create_modstore_adapter_from_env() -> Optional[ModstorePlatformAdapter]:
-    from app.application.market_llm.adapter_helpers import create_modstore_adapter_from_env as _create
+    from app.application.market_llm.adapter_helpers import (
+        create_modstore_adapter_from_env as _create,
+    )
 
     return _create(ModstorePlatformAdapter)
 
 
 def create_modstore_openai_client_from_request(request: Any) -> ModstoreOpenAICompatibleClient:
-    from app.application.market_llm.adapter_helpers import create_modstore_openai_client_from_request as _create
+    from app.application.market_llm.adapter_helpers import (
+        create_modstore_openai_client_from_request as _create,
+    )
 
     return _create(request, ModstorePlatformAdapter)
 
