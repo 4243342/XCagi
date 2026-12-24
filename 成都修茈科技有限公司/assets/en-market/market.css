@@ -2207,3 +2207,71 @@ section {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ---------- Interactive Trial Sandbox ---------- */
+.trial-sandbox {
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 16px;
+}
+
+.trial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trial-head h3 {
+  margin: 0;
+}
+
+.trial-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.trial-input {
+  width: 100%;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.trial-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.trial-output {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+
+.trial-output ul {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+
+.trial-guard {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}

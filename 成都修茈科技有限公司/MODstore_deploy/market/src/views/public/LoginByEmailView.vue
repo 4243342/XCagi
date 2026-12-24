@@ -1,39 +1,39 @@
 <template>
   <div class="auth-page">
     <div class="auth-card">
-      <h2>邮箱验证码登录</h2>
+      <h2>{{ t('邮箱验证码登录', 'Sign in with Email Code') }}</h2>
 
       <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
-      <div v-if="sent" class="flash flash-ok" role="status">验证码已发送，请查收邮箱</div>
+      <div v-if="sent" class="flash flash-ok" role="status">{{ t('验证码已发送，请查收邮箱', 'Verification code sent. Check your inbox.') }}</div>
 
       <form v-if="!codeSent" @submit.prevent="sendCode">
         <div class="form-group">
-          <label for="login-email">邮箱地址</label>
+          <label for="login-email">{{ t('邮箱地址', 'Email Address') }}</label>
           <input id="login-email" v-model="email" type="email" autocomplete="email" class="input" required placeholder="your@email.com" />
         </div>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
-          {{ loading ? '发送中...' : '发送验证码' }}
+          {{ loading ? t('发送中...', 'Sending...') : t('发送验证码', 'Send Code') }}
         </button>
       </form>
 
       <form v-else @submit.prevent="doLogin">
         <div class="form-group">
-          <label for="login-email">邮箱地址</label>
+          <label for="login-email">{{ t('邮箱地址', 'Email Address') }}</label>
           <input id="login-email" v-model="email" type="email" class="input" disabled />
         </div>
         <div class="form-group">
-          <label for="login-code">验证码</label>
-          <input id="login-code" v-model="code" type="text" autocomplete="one-time-code" class="input" required placeholder="6位验证码" maxlength="6" />
+          <label for="login-code">{{ t('验证码', 'Verification Code') }}</label>
+          <input id="login-code" v-model="code" type="text" autocomplete="one-time-code" class="input" required :placeholder="t('6位验证码', '6-digit code')" maxlength="6" />
         </div>
-        <div class="countdown" v-if="countdown > 0">{{ countdown }}s 后可重新发送</div>
-        <button v-else class="btn btn-text" @click.prevent="resendCode">重新发送验证码</button>
+        <div class="countdown" v-if="countdown > 0">{{ countdown }}{{ t('s 后可重新发送', 's before resend') }}</div>
+        <button v-else class="btn btn-text" @click.prevent="resendCode">{{ t('重新发送验证码', 'Resend verification code') }}</button>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
-          {{ loading ? '登录中...' : '登录' }}
+          {{ loading ? t('登录中...', 'Signing in...') : t('登录', 'Sign in') }}
         </button>
       </form>
 
       <p class="auth-footer">
-        <router-link :to="{ name: 'login', query: route.query }" class="link">← 返回密码登录</router-link>
+        <router-link :to="{ name: 'login', query: route.query }" class="link">{{ t('← 返回密码登录', '← Back to password sign-in') }}</router-link>
       </p>
     </div>
   </div>
@@ -45,9 +45,11 @@ import { useRouter, useRoute } from 'vue-router'
 import { api } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { pickRedirectFromRoute } from '@/authPaths'
+import { useMarketLocale } from '@/i18n/marketLocale'
 
 const router = useRouter()
 const route = useRoute()
+const { t } = useMarketLocale()
 const email = ref('')
 const code = ref('')
 const err = ref('')
@@ -60,7 +62,7 @@ const authStore = useAuthStore()
 let timer: ReturnType<typeof setInterval> | null = null
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || '请求失败')
+  return error instanceof Error ? error.message : String(error || t('请求失败', 'Request failed'))
 }
 
 onMounted(() => {

@@ -8,6 +8,8 @@ import type { CatalogItemDetail } from './catalogDetailTypes'
 import { readAuthorFollowSet, writeAuthorFollowSet } from './catalogDetailTypes'
 import { getAccessToken } from '../../infrastructure/storage/tokenStore'
 
+import { useMarketLocale } from '../../../i18n/marketLocale'
+
 export interface CatalogActionDeps {
   item: Ref<CatalogItemDetail | null>
   catalogParamId: ComputedRef<string>
@@ -19,10 +21,12 @@ export function useCatalogActions(deps: CatalogActionDeps) {
   const { item, catalogParamId, loadReviews, loadEmployeeStatus } = deps
   const router = useRouter()
   const authStore = useAuthStore()
+  const { isUsd, isEn } = useMarketLocale()
 
   const buying = ref(false)
   const delisting = ref(false)
   const favBusy = ref(false)
+  const payChannel = ref<'alipay' | 'stripe'>(isUsd.value ? 'stripe' : 'alipay')
 
   // 作者关注
   const authorFollowing = ref(false)
@@ -109,20 +113,23 @@ export function useCatalogActions(deps: CatalogActionDeps) {
 
     buying.value = true
     try {
+      const channel = payChannel.value
       const res = await api.paymentCheckout({
         item_id: Number(it.id),
         subject: it.name,
+        pay_channel: channel,
+        currency: channel === 'stripe' ? 'usd' : 'cny',
       })
       if (!res.ok) {
-        alert(res.message || '下单失败')
+        alert(res.message || (isEn.value ? 'Checkout failed' : '下单失败'))
         return
       }
-      if (res.type === 'page' || res.type === 'wap') {
+      if (res.type === 'page' || res.type === 'wap' || res.type === 'stripe_checkout') {
         window.location.href = res.redirect_url || ''
       } else if (res.type === 'precreate' || res.type === 'wechat_native') {
         await router.push({ name: 'checkout', params: { orderId: res.order_id } })
       } else {
-        alert('未知的支付类型')
+        alert(isEn.value ? 'Unsupported payment type' : '未知的支付类型')
       }
     } catch (e) {
       alert((e as Error)?.message || String(e))
@@ -236,6 +243,7 @@ export function useCatalogActions(deps: CatalogActionDeps) {
     buying,
     delisting,
     favBusy,
+    payChannel,
     authorFollowing,
     isAuthorSelf,
     syncAuthorFollowing,

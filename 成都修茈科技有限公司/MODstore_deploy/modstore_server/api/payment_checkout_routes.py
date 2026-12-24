@@ -188,8 +188,22 @@ async def api_payment_checkout(
             )
 
         user_id = user.id
+        pay_channel = (body.pay_channel or "alipay").strip().lower() or "alipay"
+        use_stripe = pay_channel == "stripe"
 
-        if not alipay_service.alipay_ui_ready():
+        if use_stripe:
+            from modstore_server.payments import stripe_gateway
+
+            if not stripe_gateway.stripe_enabled():
+                detail = stripe_gateway.stripe_not_ready_reason()
+                raise HTTPException(
+                    503,
+                    (
+                        "Stripe card checkout is not configured; please contact administrator. "
+                        f"Missing: {detail}"
+                    ),
+                )
+        elif not alipay_service.alipay_ui_ready():
             detail = alipay_service.alipay_not_ready_reason()
             raise HTTPException(
                 503,
@@ -230,8 +244,51 @@ async def api_payment_checkout(
 
         mark_pending_payment(int(user_id), plan_id=plan_id)
 
-        ua = request.headers.get("user-agent", "")
         return_url = _checkout_return_url(request, out_trade_no)
+
+        if use_stripe:
+            from modstore_server.payments import stripe_gateway
+
+            sep = "&" if "?" in return_url else "?"
+            success_url = f"{return_url}{sep}stripe_return=1&session_id={{CHECKOUT_SESSION_ID}}"
+            cancel_url = f"{return_url}{sep}stripe_cancel=1"
+            pay_result = stripe_gateway.create_checkout_session(
+                out_trade_no=out_trade_no,
+                subject=subject,
+                total_amount_cny=f"{total_amount:.2f}",
+                success_url=success_url,
+                cancel_url=cancel_url,
+                customer_email=getattr(user, "email", None),
+                currency=(body.currency or "usd").strip().lower() or "usd",
+            )
+            if not pay_result["ok"]:
+                payment_orders.update_status(out_trade_no=out_trade_no, status="failed")
+                raise HTTPException(502, f"Stripe checkout failed: {pay_result.get('message')}")
+
+            payment_orders.merge_fields(
+                out_trade_no,
+                pay_type="stripe_checkout",
+                pay_channel="stripe",
+                currency=pay_result.get("currency", "usd"),
+                usd_cents=pay_result.get("usd_cents"),
+                usd_amount=pay_result.get("usd_amount"),
+                stripe_session_id=pay_result.get("session_id"),
+            )
+            return {
+                "ok": True,
+                "order_id": out_trade_no,
+                "type": "stripe_checkout",
+                "redirect_url": pay_result.get("redirect_url"),
+                "session_id": pay_result.get("session_id"),
+                "currency": pay_result.get("currency", "usd"),
+                "usd_cents": pay_result.get("usd_cents"),
+                "usd_amount": pay_result.get("usd_amount"),
+                "qr_code": None,
+                "subject": subject,
+                "total_amount": total_amount,
+            }
+
+        ua = request.headers.get("user-agent", "")
         notify_url = (
             os.environ.get("ALIPAY_NOTIFY_URL") or ""
         ).strip() or alipay_service.notify_url_default()

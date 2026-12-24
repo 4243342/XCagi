@@ -152,7 +152,8 @@ class CheckoutDTO(BaseModel):
     total_amount: float = 0
     subject: str = ""
     wallet_recharge: bool = False
-    pay_channel: str = Field(default="alipay", description="alipay 或 wechat，不参与签名字段")
+    pay_channel: str = Field(default="alipay", description="alipay、wechat 或 stripe，不参与签名字段")
+    currency: str = Field(default="cny", description="结算币种（cny 或 usd），不参与签名字段")
     request_id: str = Field(..., description="请求唯一标识")
     timestamp: int = Field(..., description="请求时间戳")
     signature: str = Field(..., description="请求签名")

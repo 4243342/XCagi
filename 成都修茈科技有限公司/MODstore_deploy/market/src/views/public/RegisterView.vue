@@ -1,19 +1,19 @@
 <template>
   <div class="auth-page signup-page">
     <div class="auth-card">
-      <h2>创建 XCAGI 账号</h2>
-      <p class="auth-intro">注册后继续当前购买或免费体验。</p>
+      <h2>{{ t('创建 XCAGI 账号', 'Create XCAGI Account') }}</h2>
+      <p class="auth-intro">{{ t('注册后继续当前购买或免费体验。', 'Sign up to continue your checkout or free trial.') }}</p>
       <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
       <form @submit.prevent="doRegister">
-        <button v-if="!generated" type="button" class="btn generate" :disabled="loading || !!username || !!password" @click="generate">自动生成账号和初始密码</button>
-        <p v-else class="generated-note" role="status">请先保存账号和初始密码，关闭页面后不再显示。</p>
+        <button v-if="!generated" type="button" class="btn generate" :disabled="loading || !!username || !!password" @click="generate">{{ t('自动生成账号和初始密码', 'Auto-generate username & password') }}</button>
+        <p v-else class="generated-note" role="status">{{ t('请先保存账号和初始密码，关闭页面后不再显示。', 'Save your username and password now; they will not be shown again.') }}</p>
         <div class="form-group">
-          <label for="register-username">用户名</label>
+          <label for="register-username">{{ t('用户名', 'Username') }}</label>
           <input id="register-username" class="input" v-model="username" required minlength="2" maxlength="64" autocomplete="username" />
         </div>
         <div class="form-group">
-          <label for="register-email">邮箱（选填）</label>
-          <p id="register-email-hint" class="field-hint">可不填；填写后可使用邮箱登录和找回密码。</p>
+          <label for="register-email">{{ t('邮箱（选填）', 'Email (optional)') }}</label>
+          <p id="register-email-hint" class="field-hint">{{ t('可不填；填写后可使用邮箱登录和找回密码。', 'Optional. Used for email sign-in, receipts, and password recovery.') }}</p>
           <input id="register-email" aria-describedby="register-email-hint"
             class="input"
             type="email"
@@ -23,7 +23,7 @@
           />
         </div>
         <div v-if="emailTrimmed" class="form-group form-group-code">
-          <label for="register-code">邮箱验证码（填写邮箱后必填）</label>
+          <label for="register-code">{{ t('邮箱验证码（填写邮箱后必填）', 'Email verification code') }}</label>
           <div class="code-row">
             <input id="register-code"
               class="input input-code"
@@ -31,7 +31,7 @@
               required
               maxlength="8"
               autocomplete="one-time-code"
-              placeholder="6 位数字"
+              :placeholder="t('6 位数字', '6-digit code')"
             />
             <button
               type="button"
@@ -45,15 +45,15 @@
           </div>
         </div>
         <div class="form-group">
-          <div class="password-label"><label for="register-password">密码</label><button v-if="generated" type="button" class="link reveal" @click="reveal = !reveal">{{ reveal ? '隐藏密码' : '查看初始密码' }}</button></div>
+          <div class="password-label"><label for="register-password">{{ t('密码', 'Password') }}</label><button v-if="generated" type="button" class="link reveal" @click="reveal = !reveal">{{ reveal ? t('隐藏密码', 'Hide') : t('查看初始密码', 'Show') }}</button></div>
           <input id="register-password" class="input" :type="reveal ? 'text' : 'password'"  v-model="password" required minlength="6" autocomplete="new-password" />
         </div>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
-          {{ loading ? '注册中...' : '注册' }}
+          {{ loading ? t('注册中...', 'Creating account...') : t('注册', 'Create Account') }}
         </button>
       </form>
       <p class="auth-footer">
-        已有账号？<router-link :to="loginRoute" class="link">登录</router-link>
+        {{ t('已有账号？', 'Already have an account? ') }}<router-link :to="loginRoute" class="link">{{ t('登录', 'Sign in') }}</router-link>
       </p>
     </div>
   </div>
@@ -65,9 +65,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/api'
 import { rememberSignupSecret } from '../../infrastructure/storage/tokenStore'
 import { pickRegistrationNextFromRoute } from '@/authPaths'
+import { useMarketLocale } from '@/i18n/marketLocale'
 
 const router = useRouter()
 const route = useRoute()
+const { t } = useMarketLocale()
 const username = ref('')
 const email = ref('')
 const verificationCode = ref('')
@@ -93,9 +95,9 @@ const sendDisabled = computed(
 )
 
 const sendLabel = computed(() => {
-  if (sendCodeLoading.value) return '发送中…'
-  if (cooldown.value > 0) return `${cooldown.value}s 后可重新获取`
-  return '获取验证码'
+  if (sendCodeLoading.value) return t('发送中…', 'Sending…')
+  if (cooldown.value > 0) return `${cooldown.value}${t('s 后可重新获取', 's resend')}`
+  return t('获取验证码', 'Send Code')
 })
 
 function startCooldown(sec = 60) {

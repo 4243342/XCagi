@@ -13,22 +13,22 @@
     <template #back>
         <button type="button" class="store-back" @click="goBackFromStore">
           <i class="fa fa-arrow-left" aria-hidden="true"></i>
-          <span>返回 AI 生态</span>
+          <span>{{ mt('返回 AI 生态', 'Back to Ecosystem') }}</span>
         </button>
     </template>
-    <template #stats><span><strong>{{ installedCount }}</strong> 已安装</span></template>
+    <template #stats><span><strong>{{ installedCount }}</strong> {{ mt('已安装', 'Installed') }}</span></template>
     <template #banner>
     <div v-if="marketType === 'employee' && onboardingBanner" class="onboarding-banner">
       <p>
-        请先安装宿主基础员工包。
-        <span v-if="missingModHint" class="mono">缺少：{{ missingModHint }}</span>
+        {{ mt('请先安装宿主基础员工包。', 'Install the host foundation employee pack first.') }}
+        <span v-if="missingModHint" class="mono">{{ mt('缺少：', 'Missing: ') }}{{ missingModHint }}</span>
       </p>
       <button type="button" class="btn btn-primary" :disabled="bootstrapBusy" @click="runOneClickInstallAndOnboard">
         <i class="fa fa-download" :class="{ 'fa-spin': bootstrapBusy }"></i>
-        安装宿主基础员工包
+        {{ mt('安装宿主基础员工包', 'Install Host Foundation Pack') }}
       </button>
       <button v-if="route.query.onboarding === '1'" type="button" class="btn btn-ghost" @click="finishOnboardingFromStore">
-        完成引导，进入对话
+        {{ mt('完成引导，进入对话', 'Finish Onboarding & Open Chat') }}
       </button>
     </div>
     </template>
@@ -45,33 +45,33 @@
         <i class="fa fa-bolt" :class="{ 'fa-spin': bootstrapBusy }" aria-hidden="true"></i>
         {{ oneClickCtaLabel }}
       </button>
-      <span v-if="marketType === 'module'" class="store-toolbar__hint muted">安装业务模块，扩展工作台能力。</span>
+      <span v-if="marketType === 'module'" class="store-toolbar__hint muted">{{ mt('安装业务模块，扩展工作台能力。', 'Install business modules to extend workspace capabilities.') }}</span>
       <span v-else-if="oneClickProgress" class="store-toolbar__hint muted">{{ oneClickProgress }}</span>
       <span v-else-if="currentTab !== 'all' && oneClickPendingCount > 0" class="store-toolbar__hint muted">
-        将装齐「{{ mainListTitle }}」全部 {{ oneClickPendingCount }} 个员工并入驻
+        {{ isEnLocale ? `Install & onboard all ${oneClickPendingCount} employees in "${mainListTitle}"` : `将装齐「${mainListTitle}」全部 ${oneClickPendingCount} 个员工并入驻` }}
       </span>
-      <span v-else-if="!deliverableOk" class="store-toolbar__hint muted"> 将先装齐宿主基础员工包，再安装当前分类员工 </span>
+      <span v-else-if="!deliverableOk" class="store-toolbar__hint muted"> {{ mt('将先装齐宿主基础员工包，再安装当前分类员工', 'Installs host foundation pack first, then selected category employees') }} </span>
       <span class="store-toolbar__spacer" aria-hidden="true"></span>
       <a :href="modstoreWebUrl" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">
-        <i class="fa fa-external-link"></i> 打开工作台
+        <i class="fa fa-external-link"></i> {{ mt('打开工作台', 'Open Workbench') }}
       </a>
       <a :href="marketBaseUrl" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">
-        <i class="fa fa-store"></i> 修茈市场首页
+        <i class="fa fa-store"></i> {{ mt('修茈市场首页', 'Marketplace Home') }}
       </a>
       <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || refreshing" @click="loadMods(true)">
-        <i class="fa fa-refresh" :class="{ 'fa-spin': loading }"></i> 刷新目录
+        <i class="fa fa-refresh" :class="{ 'fa-spin': loading }"></i> {{ mt('刷新目录', 'Refresh') }}
       </button>
     </div>
     </template>
     <template #filter>
             <label class="store-filter-check">
               <input type="checkbox" v-model="filterInstalled" @change="applyFilters" />
-              仅看已安装
+              {{ mt('仅看已安装', 'Installed only') }}
             </label>
     </template>
     <template #compact-actions="{ item: mod }">
                 <button type="button" class="btn btn-primary btn-sm" :disabled="mod.installationInProgress" @click="onMobileUse(mod)">
-                  {{ mod.installationInProgress ? '处理中' : mod.is_installed ? '打开' : '安装' }}
+                  {{ mod.installationInProgress ? mt('处理中', 'Working') : mod.is_installed ? mt('打开', 'Open') : mt('安装', 'Install') }}
                 </button>
     </template>
     <template #card-actions="{ item: mod }">
@@ -84,7 +84,7 @@
                     @click="installMod(mod)"
                   >
                     <i class="fa fa-download"></i>
-                    {{ mod.installationInProgress ? '安装中…' : '安装' }}
+                    {{ mod.installationInProgress ? mt('安装中…', 'Installing…') : mt('安装', 'Install') }}
                   </button>
                   <button
                     v-else
@@ -94,9 +94,9 @@
                     @click="uninstallMod(mod)"
                   >
                     <i class="fa fa-trash"></i>
-                    {{ mod.uninstallationInProgress ? '卸载中…' : '卸载' }}
+                    {{ mod.uninstallationInProgress ? mt('卸载中…', 'Removing…') : mt('卸载', 'Uninstall') }}
                   </button>
-                  <button type="button" class="btn btn-ghost btn-sm" @click="viewDetails(mod)">详情</button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="viewDetails(mod)">{{ mt('详情', 'Details') }}</button>
                   <button
                     v-if="hasUpdate(mod)"
                     type="button"
@@ -104,7 +104,7 @@
                     :disabled="mod.updateInProgress"
                     @click="updateMod(mod)"
                   >
-                    {{ mod.updateInProgress ? '更新中…' : '更新' }}
+                    {{ mod.updateInProgress ? mt('更新中…', 'Updating…') : mt('更新', 'Update') }}
                   </button>
                 </div>
     </template>
@@ -118,6 +118,7 @@
 
 <script>
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import MarketStoreSurface from './mod-store/MarketStoreSurface.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useModsStore } from '@/stores/mods'
@@ -144,6 +145,9 @@ export default {
     MarketStoreSurface,
   },
   setup() {
+    const { locale } = useI18n()
+    const isEnLocale = computed(() => locale.value === 'en-US')
+    const mt = (zh, en) => (isEnLocale.value ? en : zh)
     const route = useRoute()
     const router = useRouter()
     const modsStore = useModsStore()
@@ -356,6 +360,8 @@ export default {
       employeeNavTabs,
       mainListTitle,
       modIconClass,
+      isEnLocale,
+      mt,
     }
   },
 }

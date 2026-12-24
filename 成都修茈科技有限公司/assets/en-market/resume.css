@@ -808,4 +808,36 @@ button {
   a {
     text-decoration: none;
   }
+
+  .resume-trial {
+    display: none !important;
+  }
+}
+
+.resume-trial-input {
+  width: 100%;
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(24, 36, 48, 0.18);
+  background: #f8fafd;
+  font-family: "SFMono-Regular", Consolas, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.resume-trial-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.resume-trial-output {
+  background: #f8fafd;
+  border: 1px solid rgba(24, 36, 48, 0.1);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12.5px;
 }

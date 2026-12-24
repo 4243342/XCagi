@@ -126,7 +126,9 @@
   }
 
   function listingUrl(item) {
-    return `/market/catalog/${encodeURIComponent(item.id)}`;
+    return typeof core.marketListingUrl === 'function'
+      ? core.marketListingUrl(item.id)
+      : `/market/catalog/${encodeURIComponent(item.id)}?lang=en-US&currency=USD`;
   }
 
   function pilotMailto(item) {
@@ -505,7 +507,10 @@
 
   function detailExtrasTemplate(item, detail) {
     const capabilities = Array.isArray(detail.capabilities)
-      ? detail.capabilities.map((entry) => entry && entry.label).filter(Boolean)
+      ? detail.capabilities
+          .map((entry) => entry && entry.label)
+          .filter(Boolean)
+          .map((label) => (typeof core.translateCapability === 'function' ? core.translateCapability(label) : label))
       : [];
     const author = detail.author && typeof detail.author === 'object' ? detail.author : {};
     const installs = Number(detail.install_count || 0);
@@ -515,22 +520,43 @@
     const reviewLine = reviewCount > 0
       ? `<div><dt>Rating</dt><dd>${rating ? `${rating.toFixed(1)} / 5` : 'Not rated'} · ${reviewCount} review${reviewCount === 1 ? '' : 's'}</dd></div>`
       : '';
+    const trial = typeof core.buildTrialSample === 'function' ? core.buildTrialSample(item) : null;
+    const initialRun = trial && typeof core.runTrialSimulation === 'function' ? core.runTrialSimulation(item, trial.sampleInput) : null;
     return `
+      ${trial ? `
+      <section class="drawer-section trial-sandbox">
+        <div class="trial-head">
+          <h3>Interactive Sandbox · ${esc(trial.title)}</h3>
+          <span class="trial-badge">No sign-in required</span>
+        </div>
+        <p class="drawer-note">${esc(trial.hint)}</p>
+        <textarea class="trial-input" id="drawerTrialInput" rows="4" aria-label="Sample input for AI employee trial">${esc(trial.sampleInput)}</textarea>
+        <div class="trial-actions">
+          <button type="button" class="btn btn-primary btn-small" data-run-trial="${esc(item.id)}">Run sandbox trial</button>
+          <button type="button" class="btn btn-secondary btn-small" data-reset-trial="${esc(item.id)}">Load preset sample</button>
+        </div>
+        <div class="trial-output" id="drawerTrialOutput" aria-live="polite">
+          ${initialRun ? `
+            <strong>${esc(initialRun.summary)}</strong>
+            <ul>${initialRun.findings.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+            <p class="trial-guard">${esc(initialRun.guardrails.join(' · '))}</p>
+          ` : ''}
+        </div>
+      </section>` : ''}
       <section class="drawer-section">
         <h3>Estimated monthly usage</h3>
         <dl class="access-list">
           <div><dt>Typical workload</dt><dd>≈ ${esc(item.estimate.docsPerDay)} documents + ${esc(item.estimate.chatsPerDay)} chat turns / day</dd></div>
           <div><dt>Tokens / month</dt><dd>≈ ${esc(item.estimate.tokensLabel)} (${esc(item.estimate.inputTokensLabel)} in + ${esc(item.estimate.outputTokensLabel)} out)</dd></div>
           <div><dt>Reference cost</dt><dd>≈ ${esc(item.estimate.costUsdLabel)}/mo (≈ ${esc(item.estimate.costCnyLabel)}/mo)</dd></div>
-          <div><dt>Purchase model</dt><dd>Buyout license — one-time purchase; reference cost is not charged monthly</dd></div>
+          <div><dt>Purchase model</dt><dd>Buyout license (${esc(item.priceLabel)}${item.price > 0 ? ` · ${esc(item.priceCnyLabel)}` : ''}) — one-time purchase; card checkout via Stripe / Alipay supported</dd></div>
         </dl>
         <p class="drawer-note">${esc(USAGE_NOTE)}</p>
       </section>
       <section class="drawer-section">
         <h3>Included capabilities</h3>
         ${capabilities.length
-          ? `<div class="capability-list" lang="zh-CN">${capabilities.map((label) => `<span class="capability-chip">${esc(label)}</span>`).join('')}</div>
-             <p class="drawer-note">Capability labels are shown in the publisher’s original language until localized.</p>`
+          ? `<div class="capability-list">${capabilities.map((label) => `<span class="capability-chip">${esc(label)}</span>`).join('')}</div>`
           : '<p class="drawer-note">No capability tags were published for this listing. Open the full listing in XCAGI Market for more detail.</p>'}
       </section>
       <section class="drawer-section">
@@ -796,6 +822,30 @@
       if (saveBtn) {
         const item = state.items.find((entry) => entry.id === saveBtn.dataset.save);
         if (item) updateShortlist(item, saveBtn);
+        return;
+      }
+      const runBtn = event.target.closest('[data-run-trial]');
+      if (runBtn && typeof core.runTrialSimulation === 'function') {
+        const item = state.items.find((entry) => entry.id === runBtn.dataset.runTrial) || state.activeProfile;
+        const inputEl = el('drawerTrialInput');
+        const outputEl = el('drawerTrialOutput');
+        if (item && inputEl && outputEl) {
+          const result = core.runTrialSimulation(item, inputEl.value);
+          outputEl.innerHTML = `<strong>${esc(result.summary)}</strong><ul>${result.findings.map((f) => `<li>${esc(f)}</li>`).join('')}</ul><p class="trial-guard">${esc(result.guardrails.join(' · '))}</p>`;
+        }
+        return;
+      }
+      const resetBtn = event.target.closest('[data-reset-trial]');
+      if (resetBtn && typeof core.buildTrialSample === 'function') {
+        const item = state.items.find((entry) => entry.id === resetBtn.dataset.resetTrial) || state.activeProfile;
+        const inputEl = el('drawerTrialInput');
+        const outputEl = el('drawerTrialOutput');
+        if (item && inputEl && outputEl) {
+          const sample = core.buildTrialSample(item);
+          inputEl.value = sample.sampleInput;
+          const result = core.runTrialSimulation(item, sample.sampleInput);
+          outputEl.innerHTML = `<strong>${esc(result.summary)}</strong><ul>${result.findings.map((f) => `<li>${esc(f)}</li>`).join('')}</ul><p class="trial-guard">${esc(result.guardrails.join(' · '))}</p>`;
+        }
       }
     });
 

@@ -69,5 +69,17 @@ describe('i18n/index', () => {
       setAppLocale('en-US')
       expect(window.localStorage.getItem('xcagi_locale')).toBe('en-US')
     })
+
+    it('switches and persists en-US when ?lang=en-US is present in URL', () => {
+      window.localStorage.removeItem('xcagi_locale')
+      const originalSearch = window.location.search
+      window.history.replaceState({}, '', '?lang=en-US')
+      try {
+        expect(detectLocale()).toBe('en-US')
+        expect(window.localStorage.getItem('xcagi_locale')).toBe('en-US')
+      } finally {
+        window.history.replaceState({}, '', originalSearch || '/')
+      }
+    })
   })
 })

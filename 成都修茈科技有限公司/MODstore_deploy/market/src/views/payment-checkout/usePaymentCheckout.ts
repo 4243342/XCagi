@@ -4,14 +4,20 @@ import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 
+import { useMarketLocale } from '../../i18n/marketLocale'
+
 export interface CheckoutOrder {
   out_trade_no?: string
   subject?: string
   total_amount?: number | string
+  currency?: string
+  usd_amount?: string
+  usd_cents?: number
+  pay_channel?: string
   status?: string
   created_at?: string
   qr_code?: string
-  /** 与 Java 下单返回一致：page / wap / precreate / wechat_native */
+  /** 与 Java/Python 下单返回一致：page / wap / precreate / wechat_native / stripe_checkout */
   pay_type?: string
   plan_id?: string
   order_kind?: string
@@ -29,6 +35,7 @@ export function usePaymentCheckout(deps: {
 }) {
   const { route, router } = deps
   const authStore = useAuthStore()
+  const { isEn, t } = useMarketLocale()
 
   const orderParamId = computed(() => {
     const p = route.params.orderId
@@ -42,7 +49,7 @@ export function usePaymentCheckout(deps: {
   const transientWarning = ref('')
   const qrCode = ref('')
   const refreshing = ref(false)
-  /** 支付宝同步回跳后的短时密集对账 */
+  /** 支付宝/Stripe 同步回跳后的短时密集对账 */
   const burstSyncActive = ref(false)
   /** 刚从待支付变为已支付：给用户明确的「到账」反馈 */
   const paidConfirmedFlash = ref(false)
@@ -97,14 +104,22 @@ export function usePaymentCheckout(deps: {
     void refetchVisiblePending()
   }
 
-  /** 支付宝电脑网站支付同步跳转会在 return_url 上带 sign、trade_no、method 等参数（不能做账务依据，但可用来触发立即对账） */
+  /** 支付宝 / Stripe 同步跳转回跳检测（不能单独作账务依据，但可立即触发后端对账） */
   function looksLikeAlipayReturnQuery(q: Record<string, string | string[] | undefined>): boolean {
     const keys = Object.keys(q)
     if (keys.length === 0) return false
     const sign = String(Array.isArray(q.sign) ? q.sign[0] : (q.sign ?? ''))
     const method = String(Array.isArray(q.method) ? q.method[0] : (q.method ?? ''))
     const tradeNo = String(Array.isArray(q.trade_no) ? q.trade_no[0] : (q.trade_no ?? ''))
-    return sign.length > 20 || method.includes('alipay.trade') || tradeNo.length > 8
+    const stripeReturn = String(Array.isArray(q.stripe_return) ? q.stripe_return[0] : (q.stripe_return ?? ''))
+    const sessionId = String(Array.isArray(q.session_id) ? q.session_id[0] : (q.session_id ?? ''))
+    return (
+      sign.length > 20 ||
+      method.includes('alipay.trade') ||
+      tradeNo.length > 8 ||
+      stripeReturn === '1' ||
+      sessionId.startsWith('cs_')
+    )
   }
 
   async function burstConfirmPaymentFromAlipayReturn() {
@@ -221,24 +236,40 @@ export function usePaymentCheckout(deps: {
   }
 
   function statusText(status: string | undefined): string {
-    const map: Record<string, string> = {
-      pending: '待支付',
-      paid: '已支付',
-      failed: '支付失败',
-      closed: '已关闭',
-    }
-    return (status && map[status]) || status || '未知'
+    const map: Record<string, string> = isEn.value
+      ? {
+          pending: 'Pending payment',
+          paid: 'Paid',
+          failed: 'Payment failed',
+          closed: 'Closed',
+        }
+      : {
+          pending: '待支付',
+          paid: '已支付',
+          failed: '支付失败',
+          closed: '已关闭',
+        }
+    return (status && map[status]) || status || t('未知', 'Unknown')
   }
 
   function payTypeLabel(payType: string | undefined): string {
-    const t = String(payType || '').toLowerCase()
-    const map: Record<string, string> = {
-      page: '支付宝（电脑网站）',
-      wap: '支付宝（手机网站）',
-      precreate: '支付宝（扫码）',
-      wechat_native: '微信（扫码）',
-    }
-    return map[t] || payType || '—'
+    const pt = String(payType || '').toLowerCase()
+    const map: Record<string, string> = isEn.value
+      ? {
+          page: 'Alipay (Desktop)',
+          wap: 'Alipay (Mobile)',
+          precreate: 'Alipay (QR)',
+          wechat_native: 'WeChat Pay (QR)',
+          stripe_checkout: 'Credit / Debit Card (Stripe · USD)',
+        }
+      : {
+          page: '支付宝（电脑网站）',
+          wap: '支付宝（手机网站）',
+          precreate: '支付宝（扫码）',
+          wechat_native: '微信（扫码）',
+          stripe_checkout: '国际银行卡（Stripe · USD）',
+        }
+    return map[pt] || payType || '—'
   }
 
   async function manualRefreshStatus() {
@@ -279,11 +310,16 @@ export function usePaymentCheckout(deps: {
       const itemId = Number(o.item_id || 0) || 0
       const planId = String(o.plan_id || '').trim()
       const walletRecharge = kind === 'wallet'
+      const isStripeOrder = String(o.pay_type || '').toLowerCase() === 'stripe_checkout' || String(o.pay_channel || '').toLowerCase() === 'stripe'
       const payload: Record<string, unknown> = {
         plan_id: planId,
         item_id: itemId,
         subject: o.subject || '',
         wallet_recharge: walletRecharge,
+      }
+      if (isStripeOrder) {
+        payload.pay_channel = 'stripe'
+        payload.currency = String(o.currency || 'usd').toLowerCase()
       }
       if (walletRecharge) {
         const ta = Number.parseFloat(String(o.total_amount ?? '0'))
@@ -291,7 +327,7 @@ export function usePaymentCheckout(deps: {
       }
       const checkout = await api.paymentCheckout(payload)
       if (!checkout.ok) {
-        error.value = checkout.message || '重新下单失败'
+        error.value = checkout.message || t('重新下单失败', 'Failed to recreate checkout session')
         return
       }
       if ((checkout.type === 'precreate' || checkout.type === 'wechat_native') && checkout.order_id) {
@@ -300,13 +336,13 @@ export function usePaymentCheckout(deps: {
         qrCode.value = ''
         await fetchOrder()
         startPollingIfPending()
-      } else if (checkout.type === 'page' || checkout.type === 'wap') {
+      } else if (checkout.type === 'page' || checkout.type === 'wap' || checkout.type === 'stripe_checkout') {
         window.location.href = checkout.redirect_url || ''
       } else {
-        error.value = '不支持的支付类型'
+        error.value = t('不支持的支付类型', 'Unsupported payment type')
       }
     } catch (e) {
-      error.value = (e as Error)?.message || '重新支付失败'
+      error.value = (e as Error)?.message || t('重新支付失败', 'Retry payment failed')
     } finally {
       loading.value = false
     }

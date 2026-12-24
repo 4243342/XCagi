@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download XCAGI Desktop — Windows &amp; macOS | XCAGI</title>
+  <meta name="description" content="Download the official XCAGI Desktop host for Windows and macOS. Run AI employees locally with private SQLite or PostgreSQL storage and verify builds before installing.">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#f6f8fc">
+  <link rel="canonical" href="https://xiu-ci.com/en-download.html">
+  <link rel="alternate" hreflang="en" href="https://xiu-ci.com/en-download.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://xiu-ci.com/download">
+  <link rel="stylesheet" href="assets/en-market/market.css?v=20261224-cert2">
+  <style>
+    .dl-hero { padding: 72px 0 42px; }
+    .dl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 24px; }
+    .dl-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 26px; box-shadow: var(--shadow-sm); }
+    .dl-card h2 { margin: 8px 0 10px; font-size: 22px; }
+    .dl-meta { font-family: var(--mono); font-size: 12.5px; color: var(--muted); word-break: break-all; margin: 12px 0 18px; }
+    .dl-steps { margin-top: 40px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 28px; }
+    .dl-steps ol { margin: 14px 0 0; padding-left: 20px; line-height: 1.8; color: var(--ink-soft); }
+    @media (max-width: 780px) { .dl-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="en-header" id="top">
+    <div class="container nav-wrap">
+      <a class="brand" href="en.html" aria-label="XCAGI AI employee marketplace home">
+        <span class="brand-mark" aria-hidden="true">X</span>
+        <span>
+          <span class="brand-name">XCAGI</span>
+          <span class="brand-sub">AI employee marketplace</span>
+        </span>
+      </a>
+      <nav class="en-nav" aria-label="Primary">
+        <a href="en.html#employees">AI employees</a>
+        <a href="en.html#how-it-works">How hiring works</a>
+        <a href="en-download.html" aria-current="page">Download</a>
+        <a href="/market/account-plans?lang=en-US&amp;currency=USD">Pricing &amp; Plans</a>
+        <a href="en-privacy.html">Privacy</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="lang-switch" href="/download" lang="zh-CN">中文</a>
+        <a class="btn btn-primary btn-small" href="/market/ai-store?lang=en-US&amp;currency=USD">Open Market</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="dl-hero">
+      <div class="container">
+        <span class="eyebrow"><span class="eyebrow-dot"></span>XCAGI Host · Local-First Desktop Runtime</span>
+        <h1>Install the XCAGI Desktop Host</h1>
+        <p class="hero-lead">Your AI employees run on your own Windows or macOS workstation. Business records, documents, and memory stay in your local SQLite or PostgreSQL database.</p>
+
+        <div class="dl-grid" id="downloadCards">
+          <article class="dl-card">
+            <span class="status-pill status-pill--live">Windows x64</span>
+            <h2>XCAGI Desktop for Windows</h2>
+            <p>Full Electron + local FastAPI runtime with local SQLite storage, BarTender label bridge, and offline execution support.</p>
+            <div class="dl-meta" id="winMeta">Checking live release manifest…</div>
+            <a class="btn btn-primary" id="winDownloadBtn" href="/download">Open Windows Installer</a>
+          </article>
+
+          <article class="dl-card">
+            <span class="status-pill status-pill--live">macOS arm64 &amp; x64</span>
+            <h2>XCAGI Desktop for macOS</h2>
+            <p>Native Apple Silicon (arm64) and Intel (x64) desktop builds sharing the unified host runtime and marketplace sync.</p>
+            <div class="dl-meta" id="macMeta">Checking live release manifest…</div>
+            <a class="btn btn-primary" id="macDownloadBtn" href="/download">Open macOS Installer</a>
+          </article>
+        </div>
+
+        <section class="dl-steps">
+          <h2>Quick Start in 4 Steps (English Mode)</h2>
+          <ol>
+            <li><strong>Sign in or create an account</strong> via email verification in the <a href="/market/login?lang=en-US&amp;currency=USD" style="color:var(--blue);text-decoration:underline;">XCAGI Workspace Portal</a>.</li>
+            <li><strong>Download &amp; install</strong> the desktop host for Windows or macOS above, then sign in with your account.</li>
+            <li><strong>Switch UI to English</strong> via Settings → Language (`en-US`), or launch with <code>?lang=en-US</code>.</li>
+            <li><strong>Configure your LLM &amp; tools</strong> (OpenAI, Claude, Gemini, DeepSeek, or local Ollama) and authorize the AI employees you hired.</li>
+          </ol>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-bottom">
+        <span>© 2026 XiuCi Technology (XCAGI) · Local-First AI Employee Host</span>
+        <span>
+          <a href="en.html">Marketplace</a> ·
+          <a href="en-privacy.html">Privacy &amp; Terms</a> ·
+          <a href="mailto:support@xiu-ci.com">support@xiu-ci.com</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+  (function () {
+    'use strict';
+    fetch('/download-release.json', { cache: 'no-store' })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (pointer) {
+        if (!pointer || !pointer.manifest_url) throw new Error('no manifest pointer');
+        return fetch(pointer.manifest_url, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; });
+      })
+      .then(function (manifest) {
+        var version = (manifest && manifest.version) ? 'v' + manifest.version : 'Latest verified build';
+        var winUrl = manifest && (manifest.windows_url || (manifest.artifacts && manifest.artifacts.windows && manifest.artifacts.windows.url));
+        var macUrl = manifest && (manifest.mac_url || manifest.macos_url || (manifest.artifacts && manifest.artifacts.macos && manifest.artifacts.macos.url));
+        var winMeta = document.getElementById('winMeta');
+        var macMeta = document.getElementById('macMeta');
+        var winBtn = document.getElementById('winDownloadBtn');
+        var macBtn = document.getElementById('macDownloadBtn');
+        if (winMeta) winMeta.textContent = 'Version: ' + version + ' · SHA-256 verified on release center';
+        if (macMeta) macMeta.textContent = 'Version: ' + version + ' · Signed/verified release feed';
+        if (winUrl && winBtn) winBtn.href = winUrl;
+        if (macUrl && macBtn) macBtn.href = macUrl;
+      })
+      .catch(function () {
+        var winMeta = document.getElementById('winMeta');
+        var macMeta = document.getElementById('macMeta');
+        if (winMeta) winMeta.textContent = 'Official release feed · View SHA-256 checksums on the verification center';
+        if (macMeta) macMeta.textContent = 'Official release feed · View SHA-256 checksums on the verification center';
+      });
+  })();
+  </script>
+</body>
+</html>

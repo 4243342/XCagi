@@ -2,6 +2,7 @@
 // 拆分自 CatalogDetailView.vue 模板（原第 6–59 行）；模板逐字迁移，事件改为 emits，行为不变。
 import { computed } from 'vue'
 import { systemModIconUrl } from '../../../../../../xc/frontend/src/utils/systemModIcon'
+import { useMarketLocale } from '../../i18n/marketLocale'
 import { getArtifactLabel, complianceStatusLabel, ipRiskLabel, licenseScopeLabel, originTypeLabel, type CatalogItemDetail } from './catalogDetailTypes'
 
 const props = defineProps<{
@@ -13,7 +14,10 @@ const props = defineProps<{
   buying: boolean
   delisting: boolean
   isAdmin: boolean
+  payChannel?: 'alipay' | 'stripe'
 }>()
+
+const { isEn, t, formatMoneyFromCny } = useMarketLocale()
 
 const iconUrl = computed(() => systemModIconUrl(props.item))
 function hideIcon(event: Event) {
@@ -24,6 +28,7 @@ defineEmits<{
   (e: 'download'): void
   (e: 'buy'): void
   (e: 'delist'): void
+  (e: 'update:payChannel', val: 'alipay' | 'stripe'): void
 }>()
 </script>
 
@@ -41,9 +46,9 @@ defineEmits<{
             v-if="qualityVisible && qualityOverallGrade"
             class="detail-hero__grade"
             :class="'detail-hero__grade--' + qualityOverallGrade.toLowerCase()"
-            :title="qualityOverallScore + ' 分'"
+            :title="qualityOverallScore + (isEn ? ' pts' : ' 分')"
           >
-            {{ qualityOverallGrade }}级 · {{ qualityOverallScore }}
+            {{ qualityOverallGrade }}{{ isEn ? '' : '级' }} · {{ qualityOverallScore }}
           </span>
         </div>
         <p class="detail-hero__meta">
@@ -51,14 +56,14 @@ defineEmits<{
           <span class="detail-hero__dot">·</span>
           v{{ item.version }}
           <span class="detail-hero__dot">·</span>
-          {{ item.industry || '通用' }}
+          {{ item.industry || t('通用', 'General') }}
           <span class="detail-hero__dot">·</span>
           {{ getArtifactLabel(item.artifact) }}
         </p>
         <div class="detail-hero__tags">
           <span class="info-chip">{{ item.license_scope_label || licenseScopeLabel(item.license_scope) }}</span>
-          <span class="info-chip">来源：{{ originTypeLabel(item.origin_type) }}</span>
-          <span class="info-chip">风险：{{ ipRiskLabel(item.ip_risk_level) }}</span>
+          <span class="info-chip">{{ t('来源：', 'Origin: ') }}{{ originTypeLabel(item.origin_type) }}</span>
+          <span class="info-chip">{{ t('风险：', 'Risk: ') }}{{ ipRiskLabel(item.ip_risk_level) }}</span>
           <span class="info-chip" :class="{ warn: item.compliance_status && item.compliance_status !== 'approved' }">
             {{ complianceStatusLabel(item.compliance_status) }}
           </span>
@@ -67,20 +72,38 @@ defineEmits<{
     </div>
     <div class="detail-hero__cta">
       <div class="detail-hero__price" :class="{ free: item.price <= 0 }">
-        {{ item.price <= 0 ? '免费' : '¥' + item.price.toFixed(2) }}
+        {{ item.price <= 0 ? t('免费', 'Free') : formatMoneyFromCny(item.price, payChannel === 'stripe' ? 'USD' : 'CNY') }}
+      </div>
+      <div v-if="item.price > 0 && !item.purchased" class="detail-hero__channels" role="group" :aria-label="t('支付方式', 'Payment method')">
+        <button
+          type="button"
+          class="info-chip"
+          :class="{ 'is-selected': (payChannel || 'alipay') === 'alipay' }"
+          @click="$emit('update:payChannel', 'alipay')"
+        >
+          {{ t('支付宝 (CNY)', 'Alipay (CNY)') }}
+        </button>
+        <button
+          type="button"
+          class="info-chip"
+          :class="{ 'is-selected': payChannel === 'stripe' }"
+          @click="$emit('update:payChannel', 'stripe')"
+        >
+          {{ t('国际银行卡 Stripe (USD)', 'Card · Stripe (USD)') }}
+        </button>
       </div>
       <div class="detail-hero__buttons">
         <template v-if="item.purchased">
-          <button type="button" class="btn btn-success" @click="$emit('download')">下载</button>
-          <span class="owned-badge">已拥有</span>
+          <button type="button" class="btn btn-success" @click="$emit('download')">{{ t('下载', 'Download') }}</button>
+          <span class="owned-badge">{{ t('已拥有', 'Owned') }}</span>
         </template>
         <template v-else>
           <button type="button" class="btn btn-primary-solid btn-cta-buy" @click="$emit('buy')" :disabled="buying">
-            {{ buying ? '购买中...' : '购买' }}
+            {{ buying ? t('购买中...', 'Processing...') : t('购买', 'Buy license') }}
           </button>
         </template>
         <button v-if="isAdmin" type="button" class="btn btn-danger" :disabled="delisting" @click="$emit('delist')">
-          {{ delisting ? '下架中...' : '下架' }}
+          {{ delisting ? t('下架中...', 'Delisting...') : t('下架', 'Delist') }}
         </button>
       </div>
     </div>

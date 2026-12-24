@@ -12,6 +12,7 @@
         :buying="buying"
         :delisting="delisting"
         :is-admin="authStore.isAdmin"
+        v-model:pay-channel="payChannel"
         @download="doDownload"
         @buy="doBuy"
         @delist="delistItem"
@@ -175,7 +176,7 @@ const {
 } = useCatalogDetail()
 
 const {
-  buying, delisting, favBusy,
+  buying, delisting, favBusy, payChannel,
   authorFollowing, isAuthorSelf, syncAuthorFollowing, toggleAuthorFollow,
   toggleFavorite, doBuy, doDownload, delistItem, navigateToWorkflow,
   reviewRating, reviewContent, reviewSubmitting, submitReview,

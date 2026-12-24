@@ -84,6 +84,7 @@ PAYMENT_ENDPOINTS: Final[tuple[tuple[str, str, bool, bool], ...]] = (
     ("POST", "/api/payment/sign-checkout", True, False),
     ("POST", "/api/payment/checkout", True, False),
     ("POST", "/api/payment/notify/alipay", False, False),
+    ("POST", "/api/payment/notify/stripe", False, False),
     # GET 支持 ?reconcile=true：Java 对账，拉支付宝交易查询以补发 notify 未达时的权益
     ("GET", "/api/payment/query/{out_trade_no}", False, False),
     ("GET", "/api/payment/orders", True, False),

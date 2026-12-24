@@ -147,6 +147,7 @@ export const payment = {
     }
     if (data?.pay_channel) checkoutBody.pay_channel = data.pay_channel
     if (data?.pay_type) checkoutBody.pay_type = data.pay_type
+    if (data?.currency) checkoutBody.currency = data.currency
     const checkout = (await req('/api/payment/checkout', {
       method: 'POST',
       body: JSON.stringify(checkoutBody),
@@ -161,7 +162,7 @@ export const payment = {
     if (!payType) {
       throw new Error('支付下单返回异常：缺少支付类型')
     }
-    if (payType === 'page' || payType === 'wap') {
+    if (payType === 'page' || payType === 'wap' || payType === 'stripe_checkout') {
       const u = checkout.redirect_url
       if (!u || String(u).trim() === '') {
         throw new Error('支付下单返回异常：缺少跳转地址')

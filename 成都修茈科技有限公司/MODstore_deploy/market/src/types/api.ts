@@ -49,7 +49,7 @@ export interface AuthUser {
 
 // ---------------------------------------------------------------- payment
 
-export type PayChannel = 'alipay' | 'wechat' | string
+export type PayChannel = 'alipay' | 'wechat' | 'stripe' | string
 
 export interface PaymentCheckoutInput {
   plan_id?: string
@@ -60,6 +60,8 @@ export interface PaymentCheckoutInput {
   pay_channel?: PayChannel
   /** 微信选 native / jsapi / h5 等；可选 */
   pay_type?: string
+  /** 结算币种（cny / usd）；可选 */
+  currency?: string
 }
 
 /** 服务端 ``/api/payment/sign-checkout`` 返回，已包含签名信息。 */
@@ -78,16 +80,21 @@ export interface PaymentSignResponse {
 export interface PaymentCheckoutBody extends PaymentSignResponse {
   pay_channel?: PayChannel
   pay_type?: string
+  currency?: string
 }
 
 export interface PaymentCheckoutResponse {
   ok: boolean
-  /** 支付方式：``page`` / ``wap`` / ``precreate`` / ``wechat_native`` / ``jsapi`` 等 */
+  /** 支付方式：``page`` / ``wap`` / ``precreate`` / ``wechat_native`` / ``stripe_checkout`` 等 */
   type?: string
   redirect_url?: string
   order_id?: string
   out_trade_no?: string
   qr_code?: string
+  session_id?: string
+  currency?: string
+  usd_cents?: number
+  usd_amount?: string
   message?: string
   [extra: string]: unknown
 }

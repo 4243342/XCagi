@@ -237,12 +237,74 @@ async def api_payment_notify_alipay(request: Request):
         return "fail"
 
 
+@router.post("/notify/stripe")
+async def api_payment_notify_stripe(request: Request):
+    """Stripe Checkout webhook: verify signature, validate USD cents, and fulfill order atomically."""
+    import json
+    from modstore_server.payments import stripe_gateway
+
+    raw_body = await request.body()
+    sig_header = request.headers.get("stripe-signature", "")
+    if not stripe_gateway.verify_webhook_signature(raw_body, sig_header):
+        raise HTTPException(400, "Invalid Stripe webhook signature")
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid Stripe webhook JSON") from exc
+
+    event_type = str(event.get("type") or "")
+    if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        return {"received": True, "ignored": event_type}
+
+    session_obj = (event.get("data") or {}).get("object") or {}
+    if session_obj.get("payment_status") != "paid":
+        return {"received": True, "status": session_obj.get("payment_status")}
+
+    meta = session_obj.get("metadata") or {}
+    out_trade_no = str(meta.get("out_trade_no") or session_obj.get("client_reference_id") or "").strip()
+    if not out_trade_no:
+        raise HTTPException(400, "Missing out_trade_no in Stripe event")
+
+    order = payment_orders.find(out_trade_no)
+    if not order:
+        raise HTTPException(404, "Order not found")
+
+    expected_cents = order.get("usd_cents")
+    paid_cents = session_obj.get("amount_total")
+    if expected_cents is not None and paid_cents is not None and int(expected_cents) != int(paid_cents):
+        logger.warning(
+            "Stripe amount mismatch: order=%s expected_cents=%s paid_cents=%s",
+            out_trade_no,
+            expected_cents,
+            paid_cents,
+        )
+        raise HTTPException(400, "Stripe amount mismatch")
+
+    paid_at = datetime.now(UTC).isoformat()
+    trade_no = str(session_obj.get("payment_intent") or session_obj.get("id") or "")
+    buyer_id = str(
+        session_obj.get("customer")
+        or (session_obj.get("customer_details") or {}).get("email")
+        or ""
+    )
+    payment_orders.update_status(
+        out_trade_no=out_trade_no,
+        status="paid",
+        trade_no=trade_no,
+        buyer_id=buyer_id,
+        paid_at=paid_at,
+    )
+    _fulfill_paid_order(out_trade_no)
+    return {"received": True, "out_trade_no": out_trade_no}
+
+
 # ── 订单查询 ──────────────────────────────────────────────────
 
 
 @router.get("/query/{out_trade_no}")
 def api_payment_query(out_trade_no: str, user: User = Depends(_get_current_user)):
-    """查询本地订单状态，同时调用支付宝接口确认。登录用户只能查询自己的订单；管理员可查任意订单。"""
+    """查询本地订单状态，同时调用支付宝或 Stripe 接口确认。登录用户只能查询自己的订单；管理员可查任意订单。"""
     try:
         order = payment_orders.find(out_trade_no)
         if not order:
@@ -250,39 +312,76 @@ def api_payment_query(out_trade_no: str, user: User = Depends(_get_current_user)
         if not user.is_admin and str(order.get("user_id", "")) != str(user.id):
             raise HTTPException(403, "无权查看该订单")
 
-        # 如果本地状态为 pending，尝试调用支付宝确认
+        # 如果本地状态为 pending，尝试调用对应支付通道确认
         if order.get("status") == "pending":
-            try:
-                alipay_result = alipay_service.query_order(out_trade_no=out_trade_no)
-                if alipay_result.get("ok"):
-                    raw = alipay_result.get("raw", {})
-                    trade_status = raw.get("trade_status", "")
-                    if trade_status in ("TRADE_SUCCESS", "TRADE_FINISHED"):
-                        remote_amt = raw.get("total_amount")
-                        if not _amounts_match(order.get("total_amount"), remote_amt):
-                            logger.warning(
-                                "查询同步金额不匹配: order=%s 本地=%s 支付宝=%s",
-                                out_trade_no,
-                                order.get("total_amount"),
-                                remote_amt,
-                            )
-                        else:
-                            committed = payment_orders.update_status(
-                                out_trade_no=out_trade_no,
-                                status="paid",
-                                trade_no=raw.get("trade_no"),
-                                buyer_id=raw.get("buyer_id"),
-                                paid_at=datetime.now(UTC).isoformat(),
-                            )
-                            refreshed_order = payment_orders.find(out_trade_no)
-                            if not refreshed_order:
-                                raise HTTPException(404, "订单不存在")
-                            order = refreshed_order
-                            if not committed:
-                                return order
-            except RECOVERABLE_ERRORS as e:
-                logger.error("查询支付宝订单状态异常: %s", e)
-                # 继续返回本地订单状态，不影响查询
+            if order.get("pay_type") == "stripe_checkout" and order.get("stripe_session_id"):
+                try:
+                    from modstore_server.payments import stripe_gateway
+
+                    stripe_res = stripe_gateway.retrieve_checkout_session(
+                        str(order.get("stripe_session_id"))
+                    )
+                    if stripe_res.get("ok"):
+                        raw = stripe_res.get("raw") or {}
+                        if raw.get("payment_status") == "paid":
+                            expected_cents = order.get("usd_cents")
+                            paid_cents = raw.get("amount_total")
+                            if (
+                                expected_cents is None
+                                or paid_cents is None
+                                or int(expected_cents) == int(paid_cents)
+                            ):
+                                committed = payment_orders.update_status(
+                                    out_trade_no=out_trade_no,
+                                    status="paid",
+                                    trade_no=str(raw.get("payment_intent") or raw.get("id") or ""),
+                                    buyer_id=str(
+                                        raw.get("customer")
+                                        or (raw.get("customer_details") or {}).get("email")
+                                        or ""
+                                    ),
+                                    paid_at=datetime.now(UTC).isoformat(),
+                                )
+                                refreshed_order = payment_orders.find(out_trade_no)
+                                if not refreshed_order:
+                                    raise HTTPException(404, "订单不存在")
+                                order = refreshed_order
+                                if not committed:
+                                    return order
+                except RECOVERABLE_ERRORS as e:
+                    logger.error("查询 Stripe 订单状态异常: %s", e)
+            else:
+                try:
+                    alipay_result = alipay_service.query_order(out_trade_no=out_trade_no)
+                    if alipay_result.get("ok"):
+                        raw = alipay_result.get("raw", {})
+                        trade_status = raw.get("trade_status", "")
+                        if trade_status in ("TRADE_SUCCESS", "TRADE_FINISHED"):
+                            remote_amt = raw.get("total_amount")
+                            if not _amounts_match(order.get("total_amount"), remote_amt):
+                                logger.warning(
+                                    "查询同步金额不匹配: order=%s 本地=%s 支付宝=%s",
+                                    out_trade_no,
+                                    order.get("total_amount"),
+                                    remote_amt,
+                                )
+                            else:
+                                committed = payment_orders.update_status(
+                                    out_trade_no=out_trade_no,
+                                    status="paid",
+                                    trade_no=raw.get("trade_no"),
+                                    buyer_id=raw.get("buyer_id"),
+                                    paid_at=datetime.now(UTC).isoformat(),
+                                )
+                                refreshed_order = payment_orders.find(out_trade_no)
+                                if not refreshed_order:
+                                    raise HTTPException(404, "订单不存在")
+                                order = refreshed_order
+                                if not committed:
+                                    return order
+                except RECOVERABLE_ERRORS as e:
+                    logger.error("查询支付宝订单状态异常: %s", e)
+                    # 继续返回本地订单状态，不影响查询
 
         if order.get("status") == "paid" and not order.get("fulfilled"):
             try:
@@ -367,7 +466,11 @@ def api_payment_diagnostics(user: User = Depends(_get_current_user)):
     """支付配置诊断（管理员用）。"""
     if not user.is_admin:
         raise HTTPException(403, "需要管理员权限")
-    return alipay_service.diagnostics_snapshot()
+    from modstore_server.payments import stripe_gateway
+
+    snapshot = dict(alipay_service.diagnostics_snapshot())
+    snapshot["stripe"] = stripe_gateway.diagnostics_snapshot()
+    return snapshot
 
 
 # ── 已购权益 ─────────────────────────────────────────────────

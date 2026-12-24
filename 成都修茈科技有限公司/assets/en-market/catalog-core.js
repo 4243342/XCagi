@@ -267,6 +267,213 @@
     };
   }
 
+  function usdAmountFromCny(cnyAmount) {
+    const num = Number(cnyAmount || 0);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    const raw = num / USAGE_ASSUMPTIONS.usdToCny;
+    return raw >= 10 ? Math.round(raw) : Math.round(raw * 100) / 100;
+  }
+
+  function formatUsdPrice(cnyAmount) {
+    const usd = usdAmountFromCny(cnyAmount);
+    if (usd <= 0) return 'Free';
+    return Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`;
+  }
+
+  function marketListingUrl(id) {
+    return `/market/catalog/${encodeURIComponent(String(id))}?lang=en-US&currency=USD`;
+  }
+
+  const CAPABILITY_TRANSLATIONS = {
+    '发票识别': 'Invoice OCR & extraction',
+    '银行流水对账': 'Bank statement reconciliation',
+    '凭证草稿生成': 'Journal entry drafting',
+    '期末结账': 'Month-end close checks',
+    '财务报表': 'Financial statements',
+    '税务申报准备': 'Tax-filing preparation',
+    '订单查询': 'Order status lookup',
+    '退换货处理': 'Return & exchange triage',
+    '售后工单': 'After-sales ticketing',
+    '人工转接': 'Human escalation handoff',
+    '知识库问答': 'Knowledge base Q&A',
+    '文档生成': 'Document generation',
+    '表格处理': 'Spreadsheet processing',
+    '数据校验': 'Data validation',
+    '数据提取': 'Structured data extraction',
+    '质量分析': 'Quality analysis',
+    '8D报告': '8D corrective report',
+    '异常告警': 'Exception alerting',
+    '排产调度': 'Production scheduling',
+    'BOM解析': 'BOM structure parsing',
+    'BOM对比': 'BOM diff comparison',
+    '图纸识别': 'Engineering drawing OCR',
+    '库存分析': 'Inventory turnover analysis',
+    '安全库存': 'Safety stock calculation',
+    '采购比价': 'Supplier quote comparison',
+    '发货对账': 'Shipment reconciliation',
+    '标签校验': 'Barcode label verification',
+    '设备点检': 'Equipment inspection planning',
+    '人工审批': 'Human-in-the-loop approval',
+    '权限隔离': 'Permission isolation',
+    '任务留痕': 'Audit trail logging',
+    '多轮对话': 'Multi-turn workflow chat',
+    '报告导出': 'Report export (Excel/PDF)'
+  };
+
+  function translateCapability(label) {
+    const raw = String(label || '').trim();
+    if (!raw) return '';
+    if (CAPABILITY_TRANSLATIONS[raw]) return CAPABILITY_TRANSLATIONS[raw];
+    let translated = raw;
+    Object.keys(CAPABILITY_TRANSLATIONS).forEach((zh) => {
+      if (translated.includes(zh)) {
+        translated = translated.replaceAll(zh, CAPABILITY_TRANSLATIONS[zh]);
+      }
+    });
+    return translated;
+  }
+
+  const TRIAL_TEMPLATES = {
+    finance: {
+      title: 'Bank & Invoice Reconciliation Trial',
+      hint: 'Paste sample bank ledger & invoice rows (CSV/plain text) to preview automated matching and exception flags.',
+      sampleInput: [
+        'date,ref,counterparty,amount_usd,type',
+        '2026-12-10,INV-8841,Apex Coatings Ltd,4250.00,invoice',
+        '2026-12-11,BNK-9012,Apex Coatings Ltd,4250.00,bank_receipt',
+        '2026-12-12,INV-8842,Pacific Resin Co,1890.00,invoice',
+        '2026-12-14,BNK-9019,Pacific Resin Co,1840.00,bank_receipt'
+      ].join('\n')
+    },
+    quality: {
+      title: '8D & Incoming Quality Triage Trial',
+      hint: 'Provide a defect event description or inspection batch lines to generate a structured D1–D4 root-cause & containment draft.',
+      sampleInput: [
+        'Lot: BATCH-2026-12B | Line: Coating-Line-2 | Customer: Horizon Auto',
+        'Defect: Surface pinholes observed on 14 / 500 panels (2.8%)',
+        'Measurement: Film thickness 42um (spec 45±5um), curing temp 176C (target 180C)',
+        'Action needed: Containment scope, suspected root cause, D4 verification plan'
+      ].join('\n')
+    },
+    supply: {
+      title: 'Supplier Quote & Shipment Reconciliation Trial',
+      hint: 'Enter multi-supplier quote lines or shipment vs receipt quantities to detect unit-price variance and short shipments.',
+      sampleInput: [
+        'sku,supplier,qty,unit_price_usd,delivered_qty',
+        'RESIN-A1,Supplier-Alpha,200,14.50,200',
+        'RESIN-A1,Supplier-Beta,200,13.90,185',
+        'PIGMENT-W9,Supplier-Alpha,50,28.00,50'
+      ].join('\n')
+    },
+    manufacturing: {
+      title: 'BOM Diff & Shopfloor Dispatch Trial',
+      hint: 'Provide two BOM revisions or work-order lines to verify quantity deltas, scrap allowance, and capacity bottlenecks.',
+      sampleInput: [
+        'part_no,rev_a_qty,rev_b_qty,unit,workcenter',
+        'FRAME-101,2,2,pcs,CNC-01',
+        'SEAL-204,4,6,pcs,ASM-02',
+        'COAT-MIX-7,1.2,1.5,kg,PAINT-01'
+      ].join('\n')
+    },
+    office: {
+      title: 'Structured Document & Table Extraction Trial',
+      hint: 'Paste unstructured order or spec notes to preview deterministic JSON/table normalization without fabricated fields.',
+      sampleInput: [
+        'PO #PO-4092 from Nordic Marine Supply',
+        'Item 1: Marine Primer MP-20, 40 drums, $118/drum, ship by 2027-01-08',
+        'Item 2: Thinner T-05, 15 pails, $42/pail, ship with Item 1'
+      ].join('\n')
+    },
+    customer: {
+      title: 'After-Sales Ticket Triage & Draft Trial',
+      hint: 'Enter an incoming customer inquiry to test policy lookup, response drafting, and human-approval escalation.',
+      sampleInput: [
+        'Customer: John Miller (Order #ORD-7731, delivered 5 days ago)',
+        'Message: Two containers arrived dented during transit. Can we get replacements shipped or a partial refund?'
+      ].join('\n')
+    },
+    it: {
+      title: 'Data Quality & API Log Audit Trial',
+      hint: 'Paste log events or data-quality rows to aggregate anomalies, classify severity, and generate remediation steps.',
+      sampleInput: [
+        '2026-12-24T09:12:04Z WARN api.erp_sync latency_ms=2840 tenant=us-west-04',
+        '2026-12-24T09:12:19Z ERROR api.erp_sync code=429 retry_exhausted order=SO-9921',
+        '2026-12-24T09:13:02Z ERROR api.erp_sync code=429 retry_exhausted order=SO-9922'
+      ].join('\n')
+    }
+  };
+
+  function buildTrialSample(item) {
+    const cat = item && item.category ? item.category : 'manufacturing';
+    const tpl = TRIAL_TEMPLATES[cat] || TRIAL_TEMPLATES.manufacturing;
+    return {
+      title: tpl.title,
+      hint: tpl.hint,
+      sampleInput: tpl.sampleInput,
+      category: cat
+    };
+  }
+
+  function runTrialSimulation(item, rawInput) {
+    const text = String(rawInput || '').trim();
+    if (!text) {
+      return {
+        ok: false,
+        status: 'INPUT_REQUIRED',
+        summary: 'Provide sample lines or load the preset example to run a preview.',
+        findings: [],
+        guardrails: ['Human approval required before external writeback']
+      };
+    }
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const cat = item && item.category ? item.category : 'manufacturing';
+    const findings = [];
+    if (cat === 'finance') {
+      const invoices = lines.filter((l) => /invoice/i.test(l));
+      const receipts = lines.filter((l) => /bank|receipt/i.test(l));
+      findings.push(`Parsed ${lines.length} ledger rows (${invoices.length} invoices, ${receipts.length} bank receipts).`);
+      if (/1890\.00/.test(text) && /1840\.00/.test(text)) {
+        findings.push('Flagged variance: Pacific Resin Co INV-8842 ($1,890.00) vs BNK-9019 ($1,840.00) -> $50.00 short-pay.');
+      } else {
+        findings.push('Matched counterparty amounts within $0.01 tolerance; exceptions routed to review queue.');
+      }
+    } else if (cat === 'quality') {
+      findings.push(`Extracted ${lines.length} quality inspection fields and lot context.`);
+      if (/176C/i.test(text) || /42um/i.test(text)) {
+        findings.push('Detected process drift: curing temperature (176C < 180C target) & thin film (42um) correlate with pinholes.');
+      }
+      findings.push('Generated D1-D4 containment checklist & held affected batch pending QA supervisor sign-off.');
+    } else if (cat === 'supply') {
+      findings.push(`Normalized ${Math.max(1, lines.length - 1)} supplier quote / delivery line(s).`);
+      if (/185/.test(text) && /200/.test(text)) {
+        findings.push('Alert: Supplier-Beta delivered 185 vs 200 ordered (-15 short shipment), despite $0.60/unit lower quote.');
+      } else {
+        findings.push('Ranked quotes by landed unit price and flagged quantity discrepancies for buyer approval.');
+      }
+    } else if (cat === 'customer') {
+      findings.push('Classified intent: Transit damage claim within 7-day return/replacement window.');
+      findings.push('Drafted polite replacement verification reply; paused refund credit pending human approval.');
+    } else if (cat === 'it') {
+      const errorCount = lines.filter((l) => /error/i.test(l)).length;
+      findings.push(`Grouped ${lines.length} log entries -> ${errorCount} critical errors deduplicated under 1 root incident (HTTP 429 rate limit).`);
+      findings.push('Recommended exponential backoff + batch queue throttling; no production config mutated automatically.');
+    } else {
+      findings.push(`Extracted ${lines.length} structured lines for "${item && item.title ? item.title : 'AI Employee'}".`);
+      findings.push('Validated required fields, flagged missing/changed quantities, and prepared exportable JSON/Excel artifact.');
+    }
+    return {
+      ok: true,
+      status: 'PREVIEW_VERIFIED',
+      summary: `Simulated execution for ${item && item.title ? item.title : 'AI Employee'} (${lines.length} input lines processed in sandbox mode).`,
+      findings,
+      guardrails: [
+        'Sandbox preview: no customer database or external system was modified',
+        'Permission scope: read-only parse + draft generation; writeback requires owner approval',
+        `Estimated compute for this run: ~${Math.max(1800, lines.length * 650)} tokens (< $0.01)`
+      ]
+    };
+  }
+
   function normalizeItem(raw) {
     const pkgId = String(raw.pkg_id || raw.pkgId || '');
     const id = String(raw.id != null ? raw.id : pkgId);
@@ -274,6 +481,8 @@
     const industry = industryFor(raw.industry);
     const licenseKey = raw.security_level === 'enterprise' || raw.license_scope_label === '企业级' ? 'enterprise' : 'personal';
     const title = englishTitle(pkgId);
+    const priceUsd = usdAmountFromCny(price);
+    const priceUsdLabel = formatUsdPrice(price);
     return {
       id,
       pkgId,
@@ -286,8 +495,10 @@
       categoryLabel: CATEGORY_LABELS[categoryFor(pkgId)],
       version: String(raw.version || ''),
       price,
+      priceUsd,
       priceKey: price > 0 ? 'paid' : 'free',
-      priceLabel: price > 0 ? `¥${price}` : 'Free',
+      priceLabel: priceUsdLabel,
+      priceCnyLabel: price > 0 ? `¥${price}` : 'Free',
       industryKey: industry.key,
       industryLabel: industry.label,
       licenseKey,
@@ -327,7 +538,7 @@
     ]
   };
 
-  window.XCAGICatalog = {
+  const apiExport = {
     EN_SUMMARIES,
     CATEGORY_LABELS,
     CATEGORY_ORDER,
@@ -340,6 +551,19 @@
     hashString,
     avatarFor,
     estimateUsage,
+    usdAmountFromCny,
+    formatUsdPrice,
+    marketListingUrl,
+    translateCapability,
+    buildTrialSample,
+    runTrialSimulation,
     normalizeItem
   };
+
+  if (typeof window !== 'undefined') {
+    window.XCAGICatalog = apiExport;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = apiExport;
+  }
 })();

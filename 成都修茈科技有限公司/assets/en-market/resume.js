@@ -19,7 +19,9 @@
   }
 
   function listingUrl(id) {
-    return `/market/catalog/${encodeURIComponent(id)}`;
+    return typeof core.marketListingUrl === 'function'
+      ? core.marketListingUrl(id)
+      : `/market/catalog/${encodeURIComponent(id)}?lang=en-US&currency=USD`;
   }
 
   function pilotMailto(item) {
@@ -70,7 +72,10 @@
     const certEntry = core.CERTIFICATIONS && core.CERTIFICATIONS[item.pkgId];
     const certs = Array.isArray(certEntry) ? certEntry : (certEntry ? [certEntry] : []);
     const capabilities = Array.isArray(detail.capabilities)
-      ? detail.capabilities.map((entry) => entry && entry.label).filter((label, index, arr) => label && arr.indexOf(label) === index)
+      ? detail.capabilities
+          .map((entry) => entry && entry.label)
+          .filter((label, index, arr) => label && arr.indexOf(label) === index)
+          .map((label) => (typeof core.translateCapability === 'function' ? core.translateCapability(label) : label))
       : [];
     const author = detail.author && typeof detail.author === 'object' ? detail.author : {};
     const publisher = author.username || 'XCAGI marketplace publisher';
@@ -82,9 +87,10 @@
     const compliance = detail.compliance_status === 'approved' || !detail.compliance_status ? 'Approved' : String(detail.compliance_status);
     const security = String(detail.security_level || 'standard');
     const capabilityHtml = capabilities.length
-      ? `<ol class="resume-skill-list" lang="zh-CN">${capabilities.map((label) => `<li>${esc(label)}</li>`).join('')}</ol>
-         <p class="resume-note">Capability labels are provided by the publisher and shown in the original language until localized.</p>`
+      ? `<ol class="resume-skill-list">${capabilities.map((label) => `<li>${esc(label)}</li>`).join('')}</ol>`
       : `<p>The publisher did not provide structured capability labels for this listing. Open the live listing in XCAGI Market for the full scope.</p>`;
+    const trial = typeof core.buildTrialSample === 'function' ? core.buildTrialSample(item) : null;
+    const initialRun = trial && typeof core.runTrialSimulation === 'function' ? core.runTrialSimulation(item, trial.sampleInput) : null;
 
     return `
       <article class="resume-paper">
@@ -101,8 +107,8 @@
               <div><dt>Publisher</dt><dd>${esc(publisher)}</dd></div>
               <div><dt>Version</dt><dd>v${esc(item.version || '—')}</dd></div>
               <div><dt>License</dt><dd>${esc(item.licenseLabel)} use</dd></div>
-              <div><dt>Price</dt><dd>${esc(item.priceLabel)}</dd></div>
-              <div><dt>Purchase</dt><dd>Buyout license</dd></div>
+              <div><dt>Price</dt><dd>${esc(item.priceLabel)}${item.price > 0 ? ` (${esc(item.priceCnyLabel)})` : ''}</dd></div>
+              <div><dt>Purchase</dt><dd>Buyout license (Card / Alipay)</dd></div>
               ${certs.length ? `<div><dt>Certification</dt><dd>${certs.map((cert) => esc(cert.name)).join('<br>')}</dd></div>` : ''}
               <div><dt>Est. usage</dt><dd>≈ ${esc(item.estimate.tokensLabel)} tokens / month</dd></div>
               <div><dt>Ref. cost</dt><dd>≈ ${esc(item.estimate.costUsdLabel)}/mo (${esc(item.estimate.costCnyLabel)}/mo)</dd></div>
@@ -119,9 +125,9 @@
 
           <section class="side-section side-contact">
             <h2>Hiring</h2>
-            <p>Ref. ≈ ${esc(item.estimate.tokensLabel)} tokens/mo · ≈ ${esc(item.estimate.costUsdLabel)}/mo compute. Buyout license — purchase once on the live listing.</p>
+            <p>Ref. ≈ ${esc(item.estimate.tokensLabel)} tokens/mo · ≈ ${esc(item.estimate.costUsdLabel)}/mo compute. Buyout license (${esc(item.priceLabel)}) — Stripe &amp; Alipay checkout.</p>
             <a href="${pilotMailto(item)}">${SUPPORT_EMAIL}</a>
-            <a href="${listingUrl(item.id)}" target="_blank" rel="noopener">Open live listing →</a>
+            <a href="${listingUrl(item.id)}" target="_blank" rel="noopener">Hire in XCAGI Market →</a>
           </section>
         </aside>
 
@@ -132,13 +138,12 @@
               <span class="resume-tag">AI employee resume</span>
             </div>
             <div class="resume-head-rule"></div>
-            <p class="resume-objective"><strong>Objective:</strong> ${esc(item.categoryLabel)} · Original listing name: <span lang="zh-CN">${esc(item.originalName)}</span></p>
+            <p class="resume-objective"><strong>Objective:</strong> ${esc(item.categoryLabel)} · Listing code: ${esc(item.pkgId)}</p>
           </header>
 
           <section class="resume-section">
             <div class="resume-section-title">${sectionIcon('profile')}<h2>Role summary</h2></div>
             <p>${esc(item.summary)}</p>
-            ${item.originalDescription ? `<p class="resume-original" lang="zh-CN">Publisher description: ${esc(item.originalDescription)}</p>` : ''}
           </section>
 
           <section class="resume-section">
@@ -150,7 +155,6 @@
             <div class="resume-section-title">${sectionIcon('verify')}<h2>Certification &amp; exam result</h2></div>
             <div class="resume-meta-row">
               <strong>${esc(cert.name)}</strong>
-              <span lang="zh-CN">${esc(cert.nameZh)}</span>
               <span>${esc(cert.exam)}</span>
             </div>
             <dl class="resume-certs">
@@ -159,6 +163,24 @@
             </dl>
             <p class="resume-note">${esc(cert.summary)}</p>
           </section>`).join('')}
+
+          ${trial ? `
+          <section class="resume-section resume-trial" id="resumeTrialSection">
+            <div class="resume-section-title">${sectionIcon('skills')}<h2>Interactive trial sandbox · ${esc(trial.title)}</h2></div>
+            <p class="resume-note">${esc(trial.hint)}</p>
+            <textarea class="resume-trial-input" id="resumeTrialInput" rows="4" aria-label="Sample input for AI employee trial">${esc(trial.sampleInput)}</textarea>
+            <div class="resume-trial-actions">
+              <button type="button" class="resume-tool-btn resume-tool-btn--primary" id="resumeRunTrial">Run sandbox trial</button>
+              <button type="button" class="resume-tool-btn" id="resumeResetTrial">Load preset sample</button>
+            </div>
+            <div class="resume-trial-output" id="resumeTrialOutput" aria-live="polite">
+              ${initialRun ? `
+                <strong>${esc(initialRun.summary)}</strong>
+                <ul class="resume-bullets">${initialRun.findings.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+                <p class="resume-note">${esc(initialRun.guardrails.join(' · '))}</p>
+              ` : ''}
+            </div>
+          </section>` : ''}
 
           <section class="resume-section">
             <div class="resume-section-title">${sectionIcon('record')}<h2>Marketplace record</h2></div>
@@ -189,7 +211,7 @@
           </section>
 
           <footer class="resume-footnote">
-            XCAGI AI employee marketplace · Live listing #${esc(item.id)} · Resume generated from the public catalog API. Reference compute ≈ ${esc(item.estimate.costUsdLabel)}/mo (${esc(item.estimate.tokensLabel)} tokens/mo estimate); buyout license. Pricing, license and installation details are confirmed on the live listing page.
+            XCAGI AI employee marketplace · Live listing #${esc(item.id)} · Resume generated from the public catalog API. Reference compute ≈ ${esc(item.estimate.costUsdLabel)}/mo (${esc(item.estimate.tokensLabel)} tokens/mo estimate); buyout license (${esc(item.priceLabel)}).
           </footer>
         </section>
       </article>`;
@@ -205,6 +227,24 @@
     if (canonical) canonical.setAttribute('href', `https://xiu-ci.com/en-resume.html?id=${encodeURIComponent(item.id)}`);
     if (marketLink) marketLink.href = listingUrl(item.id);
     root.innerHTML = resumeTemplate(item, detail);
+    const runBtn = document.getElementById('resumeRunTrial');
+    const resetBtn = document.getElementById('resumeResetTrial');
+    const inputEl = document.getElementById('resumeTrialInput');
+    const outputEl = document.getElementById('resumeTrialOutput');
+    if (runBtn && inputEl && outputEl && typeof core.runTrialSimulation === 'function') {
+      runBtn.addEventListener('click', () => {
+        const result = core.runTrialSimulation(item, inputEl.value);
+        outputEl.innerHTML = `<strong>${esc(result.summary)}</strong><ul class="resume-bullets">${result.findings.map((f) => `<li>${esc(f)}</li>`).join('')}</ul><p class="resume-note">${esc(result.guardrails.join(' · '))}</p>`;
+      });
+    }
+    if (resetBtn && inputEl && outputEl && typeof core.buildTrialSample === 'function' && typeof core.runTrialSimulation === 'function') {
+      resetBtn.addEventListener('click', () => {
+        const sample = core.buildTrialSample(item);
+        inputEl.value = sample.sampleInput;
+        const result = core.runTrialSimulation(item, sample.sampleInput);
+        outputEl.innerHTML = `<strong>${esc(result.summary)}</strong><ul class="resume-bullets">${result.findings.map((f) => `<li>${esc(f)}</li>`).join('')}</ul><p class="resume-note">${esc(result.guardrails.join(' · '))}</p>`;
+      });
+    }
   }
 
   function bindActions() {
