@@ -27,7 +27,7 @@ const {
   attachBusinessResultToLastAiMessage,
   attachAgentRunTraceToLastAiMessage,
   queueVoice, addMessage, addAndSaveMessage, previewMeta, searchProducts, observeTool, getRun, listTasks, listEvents, continueRun, cancelRun, streamMode, modState,
-  approvalGetMyRequests, approvalApprove,
+  approvalGetMyRequests, approvalApprove, loadSessionMocks,
 } = vi.hoisted(() => ({
   applyPlainTextToMessageIndex: vi.fn(),
   pushStreamingAiShell: vi.fn(() => 0),
@@ -46,7 +46,7 @@ const {
   queueVoice: vi.fn(), addMessage: vi.fn(), addAndSaveMessage: vi.fn().mockResolvedValue(undefined), previewMeta: vi.fn(), searchProducts: vi.fn(), observeTool: vi.fn(),
   streamMode: { enabled: true, realShipment: false }, modState: { activeModId: '', mods: [], modsForUi: [], setActiveModId: vi.fn() },
   getRun: vi.fn(), listTasks: vi.fn(), listEvents: vi.fn(), continueRun: vi.fn(), cancelRun: vi.fn(),
-  approvalGetMyRequests: vi.fn(), approvalApprove: vi.fn(),
+  approvalGetMyRequests: vi.fn(), approvalApprove: vi.fn(), loadSessionMocks: [] as Array<ReturnType<typeof vi.fn>>,
 }))
 
 vi.mock('./useChatMessages', async importOriginal => {
@@ -198,19 +198,23 @@ vi.mock('./useAgentRunEvents', async importOriginal => ({
   useAgentRunEventSync: () => ({ syncAgentRunFromPayload }),
 }))
 vi.mock('./useChatSessionHistory', () => ({
-  useChatSessionHistory: () => ({
+  useChatSessionHistory: () => {
+    const loadSession = vi.fn()
+    loadSessionMocks.push(loadSession)
+    return {
     showHistory: ref(false),
     historySessions: ref([]),
     historyLoading: ref(false),
     historyError: ref(''),
     refreshHistorySessions,
     showHistoryPanel: vi.fn(),
-    loadSession: vi.fn(),
+    loadSession,
     clearHistorySessions: vi.fn(),
     newConversation: vi.fn(),
     registerHistoryModWatch: vi.fn(),
     generateSessionId: () => 'gen-sid',
-  }),
+  }
+  },
 }))
 vi.mock('@/stores/tutorial', () => ({ useTutorialStore: () => ({}) }))
 vi.mock('@/stores/mods', () => ({
@@ -1279,10 +1283,63 @@ describe('useChatOrchestration stream', () => {
     const continuation = { runId: 'parent', status: 'waiting_approval', sessionId: 's' }
     test.api.messages.value[0].runtimeContinuation = continuation
     try {
+      addAndSaveMessage.mockClear()
       await test.api.confirmWorkflowFromCard('card-A')
       expect(continueRun).toHaveBeenCalledWith('run-A', expect.objectContaining({ approval_grant: 'child-grant' }))
-      expect(addAndSaveMessage).toHaveBeenCalledWith(expect.stringContaining('任务已提交执行'), 'ai', { runtimeContinuation: continuation }, expect.objectContaining({ sessionId: 's' }))
+      expect(addAndSaveMessage).not.toHaveBeenCalled()
       expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
+    } finally { test.wrapper.unmount() }
+  })
+
+  it('refreshes conversation after confirm when server updates reply in place without adding messages', async () => {
+    vi.useFakeTimers()
+    getRun.mockReset().mockResolvedValue({ success: true, approval: { grant: 'grant-A' } })
+    continueRun.mockReset().mockResolvedValue({ success: true, data: { run_id: 'run-A', status: 'queued' } })
+    const test = approvalHost()
+    const loadHistoryMock = () => loadSessionMocks.at(-1)!
+    let serverText = '任务已进入审批，请通过审批入口处理。'
+    getConversation.mockReset().mockImplementation(async () => ({
+      success: true,
+      messages: [{ role: 'assistant', content: serverText, time: '2026-12-24 23:57:18' }],
+    }))
+    try {
+      addAndSaveMessage.mockClear()
+      await test.api.confirmWorkflowFromCard('card-A')
+      expect(addAndSaveMessage).not.toHaveBeenCalled()
+      expect(loadHistoryMock()).toHaveBeenCalledTimes(0)
+
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(loadHistoryMock()).toHaveBeenCalledTimes(1)
+
+      serverText = 'XC智能会计的回答：小规模纳税人增值税征收率一般是 3%，10000 元对应 300 元。'
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(loadHistoryMock()).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(loadHistoryMock()).toHaveBeenCalledTimes(2)
+
+      test.sessionId.value = 'other-session'
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(loadHistoryMock()).toHaveBeenCalledTimes(2)
+    } finally {
+      test.wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('still records the cancellation message when approval is cancelled', async () => {
+    cancelRun.mockReset().mockResolvedValue({ success: true, data: { run_id: 'run-A', status: 'cancelled' } })
+    const test = approvalHost()
+    try {
+      addAndSaveMessage.mockClear()
+      await test.api.cancelWorkflowFromCard('card-A')
+      expect(cancelRun).toHaveBeenCalledWith('run-A')
+      expect(addAndSaveMessage).toHaveBeenCalledWith(
+        expect.stringContaining('任务已取消'),
+        'ai',
+        undefined,
+        expect.objectContaining({ sessionId: 's' }),
+      )
     } finally { test.wrapper.unmount() }
   })
 

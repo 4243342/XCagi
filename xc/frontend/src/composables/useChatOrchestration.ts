@@ -1446,27 +1446,39 @@ export function useChatOrchestration(options: UseChatViewOptions) {
           const nextTrace = applyApprovalReceipt(receipt.data, submittedStepId, submittedEventId)
           const continuation = parent?.sessionId === scope.sessionId ? { runtimeContinuation: { ...parent } } : undefined
           card.status = action === 'confirm' ? 'confirmed' : 'cancelled'
-          await addAndSaveMessage(action === 'confirm' ? '已收到确认回执，任务已提交执行，请在任务中查看实际结果。' : '已收到取消回执，任务已取消。', 'ai',
-            nextTrace ? { ...continuation, agentRunTrace: nextTrace } : continuation, scope.sessionId)
+          if (action === 'cancel') {
+            await addAndSaveMessage('已收到取消回执，任务已取消。', 'ai',
+              nextTrace ? { ...continuation, agentRunTrace: nextTrace } : continuation, scope.sessionId)
+          }
           if (isCurrent()) await syncAgentRunFromPayload({ run_id: runId }, control, isCurrent).catch(() => undefined)
+          if (action === 'confirm' && nextTrace && isCurrent() && automaticMode.value === 'full') {
+            // 多步审批链：子任务回执带回下一步待审批 trace 时直接续跑，不向用户会话写提示消息。
+            let childTrace: ReturnType<typeof applyApprovalReceipt> = nextTrace
+            for (let step = 0; childTrace && step < 16; step++) {
+              const childPending = pendingTraceApproval(childTrace)
+              if (!childPending || !isCurrent() || modeRevision !== approvalRevision.value) break
+              const receipt = await approveRunWithFreshGrant(childTrace.run_id, {
+                expectedStepId: childPending.stepId, expectedEventId: childPending.eventId,
+                isCurrent: () => isCurrent() && modeRevision === approvalRevision.value,
+                runtimeContext: { source: 'chat_approval_full_auto' },
+              }).catch(() => null)
+              if (!receipt || !receipt.success || !receipt.data || !isCurrent()) break
+              childTrace = applyApprovalReceipt(receipt.data, childPending.stepId, childPending.eventId)
+            }
+          }
           if (action === 'confirm' && isCurrent()) {
-            // 审批通过后子任务会继续执行并把最终回执写入会话；刷新会话直到新回执出现，
-            // 让用户不必手动刷新或切换会话才能看到实际结果或失败原因。
-            let seen = messages.value.length
+            // 审批通过后子任务会继续执行；后端原地更新原回复时消息条数不变，需同时比对内容签名。
+            let lastSig = ''
             void (async () => {
-              for (let attempt = 0; attempt < 45; attempt++) {
+              for (let attempt = 0; attempt < 90; attempt++) {
                 await new Promise(resolve => setTimeout(resolve, attempt ? 2000 : 1500))
                 if (String(sessionId.value || '').trim() !== scope.sessionId) return
                 try {
-                  const snapshot = asRecord(await chatApi.getConversation(scope.sessionId))
-                  const count = asArray(snapshot.messages).length
-                  if (count > seen) {
-                    seen = count
-                    await loadSessionFromHistory(scope.sessionId)
-                  }
-                } catch {
-                  // 单次轮询失败后继续，会话切换时下一轮会退出
-                }
+                  const snap = asRecord(await chatApi.getConversation(scope.sessionId))
+                  const list = asArray(snap.messages ?? asRecord(snap.data).messages)
+                  const sig = list.map(m => `${String(asRecord(m).id ?? '')}:${String(asRecord(m).content || '').length}`).join(',')
+                  if (!attempt || sig !== lastSig) { lastSig = sig; await loadSessionFromHistory(scope.sessionId) }
+                } catch { /* 单次轮询失败继续；会话切换时下一轮退出 */ }
               }
             })()
           }
