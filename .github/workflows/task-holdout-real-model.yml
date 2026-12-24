@@ -121,12 +121,25 @@ jobs:
           model_list:
             - model_name: mimo-v2.6-pro
               litellm_params:
-                model: openai/mimo-v2.6-pro
+                model: xiaomi_mimo/mimo-v2.6-pro
                 api_base: https://token-plan-cn.xiaomimimo.com/v1
                 api_key: os.environ/MIMO_API_KEY
+                extra_headers:
+                  api-key: os.environ/MIMO_API_KEY
+                extra_body:
+                  thinking:
+                    type: disabled
+                use_chat_completions_api: true
                 max_retries: 0
+                timeout: 1800
+                stream_timeout: 1800
               model_info:
-                mode: responses
+                supports_function_calling: true
+                context_window: 1048576
+                max_input_tokens: 1048576
+                max_output_tokens: 131072
+                upstream_vendor: xiaomi_mimo
+                response_model: mimo-v2.6-pro
           router_settings:
             num_retries: 0
             fallbacks: []
