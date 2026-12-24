@@ -5,8 +5,28 @@
 <title>小C直播舞台</title>
 <style>
 body{margin:0;overflow:hidden;background:#090d28;-webkit-app-region:drag}
-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
+#scene{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;background:#070b20;opacity:0;transform:scale(1.045);transition:opacity .55s ease,transform .55s cubic-bezier(.22,.61,.36,1);pointer-events:none}
+#scene.on{opacity:1;transform:scale(1)}
+#scene video,#scene canvas{position:absolute;top:64px;left:0;width:100%;height:calc(100% - 140px);object-fit:contain;background:transparent}
+#live,#banner,#clock{z-index:2}
+#clock{position:absolute;left:22px;bottom:14px;display:flex;align-items:baseline;gap:10px;padding:6px 12px;border:1px solid #ffffff2b;border-radius:14px;background:#0b1238b8;color:#f2f6ff;font-family:"PingFang SC",system-ui;pointer-events:none;backdrop-filter:blur(8px)}
+#clock small{font-size:13px;font-weight:500;opacity:.72}
+#clock b{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.04em}
+#banner{position:absolute;top:14px;left:50%;transform:translateX(-50%);color:#f6f8ff;font-family:"PingFang SC",system-ui;font-size:21px;font-weight:700;letter-spacing:.2em;white-space:nowrap;pointer-events:none;text-shadow:0 0 20px #8fb2ff9c,0 2px 6px #05081dcc;filter:drop-shadow(0 0 10px #6d8cff4d)}
+#live{position:absolute;top:24px;right:24px;display:flex;align-items:center;gap:8px;padding:7px 13px;border:1px solid #ff8b8b4d;border-radius:999px;background:#3b0d1fb8;color:#ffe9e9;font-family:"PingFang SC",system-ui;font-size:14px;font-weight:600;letter-spacing:.1em;pointer-events:none;backdrop-filter:blur(8px)}
+@media (orientation:portrait),(max-width:700px){
+  #banner{top:18px;left:50%;font-size:15px;letter-spacing:.1em}
+  #live{top:auto;right:16px;bottom:18px}
+  #clock{left:16px;bottom:16px}
+}
+#live i{width:8px;height:8px;border-radius:50%;background:#ff4d5e;box-shadow:0 0 10px #ff4d5e;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.72)}}
 </style>
 <canvas id="sky"></canvas><canvas id="host" aria-label="小C"></canvas><canvas id="line" aria-label="实时字幕"></canvas>
+<div id="scene" aria-label="实机演示画面"></div>
+<div id="live" aria-label="直播状态"><i></i>LIVE · 直播中</div>
+<div id="banner" aria-label="直播标题">小C在线测试AI直播</div>
+<div id="clock" aria-label="当前时间"><small></small><b></b></div>
 <script type="module" src="./little-c/stage.js"></script>
 </html>

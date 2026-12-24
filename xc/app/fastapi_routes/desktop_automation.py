@@ -78,6 +78,16 @@ async def reception(body: dict[str, str], request: Request, background: Backgrou
         return {"error": str(exc)}
 
 
+@router.post("/wechat-reception")
+async def wechat_reception(body: dict[str, Any], request: Request):
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.application.wechat_reception import generate_reply
+
+    if not local_admin_request.get() or not request.client or request.client.host != "127.0.0.1":
+        raise HTTPException(status_code=403, detail="仅限本机小X")
+    return await generate_reply(request, request_runtime_context(request), body)
+
+
 class LiveQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=120)
     history: list[tuple[str, str]] = Field(default_factory=list, max_length=2)

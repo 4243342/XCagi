@@ -5,6 +5,15 @@ import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRun
 import LiveWeek from '../LiveWeek.vue'
 const manual = ref(0), ready = ref(false)
 const direct = (key: string) => output('director',key,true)
+async function runSlot(program: string) {
+  if (speaking.value) {
+    await output('stop')
+    for (let i = 0; i < 40 && speaking.value; i++) await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  return program === 'idle' ? output('program','idle')
+    : program === 'opening' ? output('opening','')
+    : output('opening', program)
+}
 
 type Status = { state: string; account?: string; message: string }
 type Action = 'check' | 'open' | 'start'
@@ -67,11 +76,17 @@ async function output(action: string, gesture?: string, scheduled=false) {
   const narration = action === 'speak' || action === 'demo' || action === 'opening'
   if (!stage) return ''
   if (!scheduled && action === 'director' && gesture && !['host','product'].includes(gesture)) manual.value++
+  if (action === 'program') {
+    notice.value = '正在进入排程直播画面…'
+    notice.value = await stage(action, gesture)
+    return notice.value
+  }
   if (narration) {
     opening.value=action==='opening'
     feedback.value=dialog.value=''
     speaking.value = true
-    notice.value = action === 'opening' ? (gesture==='both'?'开场连播平台介绍':gesture==='platform'?'XCAGI 平台介绍':'修茈科技五分钟开场')+' · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
+    const labels: Record<string,string> = { both: '开场连播平台介绍', platform: 'XCAGI 平台介绍', website: '官网与软件实机', 'website-demo': '产品实机演示', product: '产品介绍与实机演示', demo: '实机演示', workflow: '工作流程展示', promo: '公司宣传与合作咨询', case: '产品案例分享', learning: '工具体验' }
+    notice.value = action === 'opening' ? (labels[gesture || ''] || '修茈科技五分钟开场') + (gesture && labels[gesture] ? ' · 真实录屏' : ' · MiMo 冰糖') : '正在用 MiMo 合成并播放…'
   }
   try {
     notice.value = await stage(action, action === 'speak' ? script.value : action === 'opening' && live.value ? (gesture ? gesture+'-live' : 'live') : gesture)
@@ -128,9 +143,12 @@ onMounted(() => run('check'))
         <button :disabled="speaking || !ready" @click="output('opening')">播放五分钟开场</button>
         <button :disabled="speaking || !ready" @click="output('opening','platform')">平台介绍</button>
         <button :disabled="speaking || !ready" @click="output('opening','both')">开场连播平台介绍</button>
+        <button :disabled="speaking || !ready" @click="output('opening','website')">官网与软件实机</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
-    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
+    <div class="live-columns">
+    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" :run="runSlot" @opening="output('opening')" />
+    <div class="live-panels">
     <section v-if="stage">
       <h2>讲解互动</h2>
       <label><input type="checkbox" v-model="live" :disabled="speaking"> 小X实时回答 · 公开产品知识库 + MiMo</label>
@@ -179,13 +197,15 @@ onMounted(() => run('check'))
         <button :disabled="busy" @click="run('check')">重新检查</button>
         <button class="start" :disabled="busy || status.state !== 'ready'" @click="run('start')">开始直播</button>
       </div>
+      <p>请在直播伴侣中设置场景、检查收音并关闭隐私信息。确认开播后，画面和声音可能立即公开。</p>
     </section>
-    <p>请在直播伴侣中设置场景、检查收音并关闭隐私信息。确认开播后，画面和声音可能立即公开。</p>
+    </div>
+    </div>
   </main>
 </template>
 
 <style scoped>
-main { max-width: 1260px; margin: 0 auto; padding: 24px; }
+main { max-width: 1260px; margin: 0 auto; padding: 24px; height: 100%; overflow-y: auto; box-sizing: border-box; }
 small { color: #088879; font-weight: 600; }
 .formats { margin: 16px 0; }
 .moods { margin-bottom: 12px; }
@@ -201,9 +221,12 @@ div { display: flex; flex-wrap: wrap; gap: 10px; }
 button { border: 1px solid #8494aa66; color: inherit; background: transparent; padding: 10px 16px; border-radius: 9px; cursor: pointer; }
 .start { background: #087568; color: white; margin-left: auto; }
 button:disabled { opacity: .45; cursor: default; }
-@media (min-width: 1160px) {
-  main:has([aria-label="小C周计划"]) { display:grid; grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); column-gap:20px; align-items:start }
-  small,h1,.formats { grid-column:1/-1 }
-  [aria-label="小C周计划"] { grid-row:4/8 }
+.live-columns { display:flex; flex-wrap:nowrap; gap:20px; align-items:flex-start; margin:16px 0; }
+.live-columns > * { flex:1 1 0; min-width:0; }
+.live-panels { display:flex; flex-direction:column; flex-wrap:nowrap; gap:16px; }
+.live-panels > section { margin-bottom:0; }
+@media (max-width: 1159px) {
+  .live-columns { flex-direction:column; }
+  .live-columns > * { width:100%; }
 }
 </style>

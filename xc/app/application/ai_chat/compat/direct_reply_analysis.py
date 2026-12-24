@@ -143,3 +143,37 @@ def _derived_metrics(rows: dict[str, Any]) -> dict[str, Any]:
 def _deterministic_read_answer(message: str, rows: dict[str, Any]) -> str:
     result = compute_metric_answer(message, rows)
     return result.answer if result else ""
+
+
+_TOOL_CALL_MARKUP = re.compile(
+    r"<\s*/?\s*tool_call\b|<\s*function\s*=|</\s*parameter\s*>", re.IGNORECASE
+)
+_LOOKUP_PROMISE = re.compile(
+    r"我(?:这|现在|马上|立刻|先)?(?:就)?去(?:查|核实|确认)(?![不没无])"
+    r"|我(?:帮|替|给)你(?:查|核实|确认)(?![不没无])"
+    r"|让我(?:先)?查(?:一下|查)?"
+    r"|稍等[，,。.\s]*(?:我|一下)?(?:去)?(?:查|核实|确认)(?![不没无])"
+    r"|等我查(?:完|一下)"
+    r"|我查(?:一下|查)?再(?:告诉|回复|回)你"
+)
+
+
+def _needs_enterprise(reply: str) -> bool:
+    return bool(_TOOL_CALL_MARKUP.search(reply) or _LOOKUP_PROMISE.search(reply))
+
+
+_PLACEHOLDER_REPLIES = frozenset(
+    {
+        "...",
+        "…",
+        "不超过80字的一句话回复",
+        "这里填写真实回复正文",
+        "<填写自然回复正文>",
+    }
+)
+_PLACEHOLDER_ONLY = re.compile(r"^[.。…·\s]+$")
+
+
+def _placeholder_reply(reply: str) -> bool:
+    text = reply.strip()
+    return not text or text in _PLACEHOLDER_REPLIES or bool(_PLACEHOLDER_ONLY.fullmatch(text))

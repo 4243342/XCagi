@@ -62,7 +62,7 @@ export async function scene(){
     fade.addColorStop(0,'#100f3000');fade.addColorStop(.63,wide?'#080d28a6':'#10102ebd');fade.addColorStop(1,'#090b23ee')
   }
   new ResizeObserver(resize).observe(host);resize()
-  return {motion:d,stop:studio.stop,direct:studio.direct,draw(t,open,round,caption,key='idle',age=t,air,voice){
+  return {motion:d,stop:studio.stop,direct:studio.direct,play:studio.play,clearVideo:studio.clearVideo,draw(t,open,round,caption,key='idle',age=t,air,voice){
     const pose=d.sample(t,key,age,open)
     const shot=studio.sample(air?.time??t,voice?.cue??key,voice?.elapsed??age,voice?.answering)
     if(voice?.opening)shot.data=voice.opening

@@ -432,7 +432,7 @@ def _capture_memory(owner: str, body: XcagiCompatChatBody, context: Context, pay
 
         persist_recallable_chat_turn(
             user_id=scoped_conversation_user_id(str(owner), context),
-            message=body.message,
+            message=str(context.get("memory_capture_message") or body.message),
             source=str(body.source or "chat"),
             context=context,
             response_data={

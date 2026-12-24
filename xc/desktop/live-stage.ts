@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, screen } from 'electron'
 import { audience, liveChat, type LiveQuestionSession } from './live-questions'
 import { join } from 'node:path'
 import { DEFAULT_PORT } from './desktop-config'
@@ -77,8 +77,11 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
       catch (error) { if (!win.isDestroyed()) win.destroy(); throw error }
       finally { opening = undefined }
     }
+    const width = portrait ? 405 : 960, height = portrait ? 720 : 540
     stage.setAspectRatio(portrait ? 9 / 16 : 16 / 9)
-    stage.setContentSize(portrait ? 405 : 960, portrait ? 720 : 540)
+    stage.setContentSize(width, height)
+    const area = screen.getPrimaryDisplay().workArea
+    stage.setPosition(Math.max(area.x, area.x + area.width - width - 16), Math.max(area.y, area.y + area.height - height - 16))
     stage.show()
     return '请在直播伴侣添加窗口「小C直播舞台」'
   }
@@ -106,9 +109,19 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
     await win.webContents.executeJavaScript('window.gesture(' + JSON.stringify(input) + ')')
     return '舞台动作已切换'
   }
+  if (action === 'program') {
+    if (input !== 'idle') return '未知排程内容'
+    if (speech) return '已有播报进行中'
+    await win.webContents.executeJavaScript('window.silence()')
+    await win.webContents.executeJavaScript('window.direct("solo")')
+    return '已进入排程直播画面'
+  }
   if (action === 'opening') {
     if (speech) return '已有播报进行中'
-    const mode=input==='platform'||input==='platform-live'?'platform':input==='both'||input==='both-live'?'both':''
+    const allowed=['platform','both','website','website-demo','product','demo','workflow','promo','case','learning']
+    const raw=typeof input==='string'?input:''
+    const base=raw.endsWith('-live')?raw.slice(0,-5):raw
+    const mode=allowed.includes(base)?base:''
     const live=input==='live'||input===mode+'-live' && !!mode
     if(live && !session)return '请先登录小X桌面端'
     const playing = speech = new AbortController()
@@ -117,7 +130,8 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
       const result = await win.webContents.executeJavaScript('window.opening('+(mode?JSON.stringify(mode):'')+')')
       if (playing.signal.aborted || result === 'stopped') return '已停止播报'
       if(result!=='ended')return '讲解音频播放失败'
-      return mode==='both'?'开场和平台介绍已播完':mode?'平台介绍已播完':'五分钟开场已播完'
+      const labels: Record<string,string>={both:'开场和平台介绍已播完',platform:'平台介绍已播完',website:'官网与软件实机已播完','website-demo':'产品实机演示已播完',product:'产品介绍已播完',demo:'实机演示已播完',workflow:'工作流程已播完',promo:'宣传推广已播完',case:'案例分享已播完',learning:'工具体验已播完'}
+      return labels[mode]||'五分钟开场已播完'
     } finally { playing.abort(); realtime=undefined; speech = undefined }
   }
   let cues = demo

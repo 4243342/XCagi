@@ -133,7 +133,9 @@ async def test_owner_uses_one_chat_and_reserves_before_dispatch(store, monkeypat
     async def execute(req, body):
         assert req is request and body.message == event["message"]
         assert body.context["turn_id"] == event["event"]
-        assert not body.context["memory_capture_enabled"]
+        assert body.context["memory_capture_enabled"] is True
+        assert body.context["memory_recall_query"] == event["message"]
+        assert event["message"] in body.context["memory_capture_message"]
         assert (await reception.respond(req, {}, event))["action"] == "skip"
         return {"success": True, "response": "可以按角色设计，尚未做任何变更。"}
 

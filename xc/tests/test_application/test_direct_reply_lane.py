@@ -52,6 +52,26 @@ def test_direct_reply_eligibility_skips_offline(monkeypatch):
     assert lane.direct_reply_eligible(_body("正常", mode="offline"), _context()) is False
 
 
+def _model_response(content: str):
+    return {"choices": [{"message": {"content": content}}]}
+
+
+def test_decision_routes_raw_tool_call_markup_to_enterprise():
+    raw = "<tool_call><function=enterprise><parameter=task>查询模块和员工</parameter></function></tool_call>"
+    decision = lane._decision(_model_response(raw))
+    assert decision and decision["action"] == "enterprise"
+
+
+def test_decision_routes_lookup_promise_to_enterprise():
+    decision = lane._decision(_model_response(json.dumps({"action": "reply", "reply": "我这就去查，稍等。"}, ensure_ascii=False)))
+    assert decision and decision["action"] == "enterprise"
+
+
+def test_decision_keeps_normal_reply():
+    decision = lane._decision(_model_response(json.dumps({"action": "reply", "reply": "好的，收到。"}, ensure_ascii=False)))
+    assert decision == {"action": "reply", "reply": "好的，收到。"}
+
+
 def _patch_answer(monkeypatch, content):
     from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 

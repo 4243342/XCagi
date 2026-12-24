@@ -179,7 +179,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     const title = document.evaluate('string((.//text()[normalize-space()])[1])', header, null, XPathResult.STRING_TYPE, null).stringValue.trim()
     const suffix = text(header).slice(title.length).trim()
     if (!world.inbox || world.inbox.path !== path || world.inbox.number !== number ||
-        !title || title !== name || !text(header).startsWith(title) || !/^\d+$/.test(suffix))
+        !title || title !== name || !text(header).startsWith(title) || !/^(?:\d+|\d+\s*天后消失)$/.test(suffix))
       return stale('等待核对本人会话标题' + (title === name ? '（附加标记）' : '（昵称不一致）'))
   }
   let chat = editor.closest<HTMLElement>('[class*="componentsRightPanelnotHeaderArea"],[class*="componentsRightPanelwrapper"]')

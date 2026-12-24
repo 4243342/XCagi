@@ -203,7 +203,10 @@ async def owner_reply(request, context, binding, channel, event, message, histor
             **((approval or {}) if channel in ("dm", "guest") else {}),
             "conversation_id": "douyin-" + binding,
             "turn_id": event,
-            "memory_capture_enabled": False,
+            # 本人私信与桌面小X共享同一份个人记忆；仅聊天好友和公开评论不进入私密记忆。
+            "memory_capture_enabled": channel == "dm",
+            "memory_recall_query": message[:500],
+            "memory_capture_message": f"抖音私信发来：{message[:500]}",
         },
     )
     if channel in ("dm", "guest"):

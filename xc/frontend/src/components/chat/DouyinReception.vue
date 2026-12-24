@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onDeactivated, ref } from 'vue'
+import { onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '@/api/core'
 import { showAppToast } from '@/composables/useAppToast'
 import { useApprovalMode } from '@/composables/useApprovalMode'
@@ -29,7 +29,7 @@ function readContacts(saved: Data) {
 }
 async function changeContact(remove?: string) {
   const profile = remove || profileFromUrl(guest.value)
-  if (!profile && !active.value) { contactStatus.value = '按昵称添加需先开启抖音接待'; return }
+  if (!profile && !active.value) { contactStatus.value = '按昵称添加需先开启全渠道接待'; return }
   const id = generation
   loading.value = true
   try {
@@ -57,7 +57,7 @@ let toolStream: AbortController | undefined
 let timer: ReturnType<typeof setTimeout>
 type Data = Record<string, string>
 const request = (data: Data) => api.post<Data>('/api/desktop/automation/reception', data, { retry: false })
-function stop() {
+function stopDouyin() {
   generation++
   toolStream?.abort()
   clearTimeout(timer)
@@ -66,13 +66,19 @@ function stop() {
   guestInfo.value = {}
   relation.value = ''
   legacy.value = loading.value = primary.value = active.value = pending.value = false
-  status.value = '已停止接待'
+  status.value = '抖音接待已停止'
   void host.reception({ action: 'stop' })
+}
+function stop() {
+  stopDouyin()
+  stopWechat()
+  status.value = '已停止全部接待'
 }
 onBeforeUnmount(stop)
 onDeactivated(stop)
 async function openPanel() {
   panel.value?.showModal()
+  void loadWechatAllowlist()
   if (active.value || pending.value || loading.value) return
   const id = ++generation
   const identity = resolveChatIdentity()
@@ -158,13 +164,92 @@ async function followupTools(id: number, binding: Data, identity: string, follow
   }
 }
 
+type WxRes = Record<string, any>
+const wechatHost = (window.xcagiAdminControl as unknown as { wechatReception?: (d: Record<string, unknown>) => Promise<WxRes> })?.wechatReception
+function wxCall(data: Record<string, unknown>): Promise<WxRes> {
+  return wechatHost ? wechatHost(data) : Promise.resolve({ error: '当前桌面端不支持微信自动回复，请重启桌面应用' })
+}
+const wechatActive = ref(false)
+const wechatPending = ref(false)
+const wechatStatus = ref('只回复下方接待名单里的微信好友或群，直接发送。')
+const wechatLogs = ref<string[]>([])
+const wechatGroups = ref<string[]>([])
+const wechatGroupInput = ref('')
+let wxGeneration = 0
+let offWechatEvent: (() => void) | undefined
+function applyWechatUpdate(payload: WxRes) {
+  if (typeof payload.status === 'string') wechatStatus.value = payload.status
+  if (typeof payload.running === 'boolean') {
+    wechatActive.value = payload.running
+    if (!payload.running) wechatPending.value = false
+  }
+  if (Array.isArray(payload.logs)) wechatLogs.value = payload.logs.map(String)
+}
+onMounted(() => {
+  const host = window.xcagiAdminControl as unknown as { wechatEvent?: (cb: (p: WxRes) => void) => () => void }
+  offWechatEvent = host?.wechatEvent?.(applyWechatUpdate)
+})
+onBeforeUnmount(() => { offWechatEvent?.(); offWechatEvent = undefined })
+function persistGroups() { void wxCall({ action: 'set_allowlist', list: wechatGroups.value }) }
+async function loadWechatAllowlist() {
+  const res = await wxCall({ action: 'get_allowlist' })
+  if (Array.isArray(res.list)) wechatGroups.value = res.list.map(String)
+  applyWechatUpdate(res)
+}
+function addGroup() {
+  const name = wechatGroupInput.value.trim()
+  if (!name || wechatGroups.value.includes(name)) return
+  wechatGroups.value = [...wechatGroups.value, name]
+  wechatGroupInput.value = ''
+  persistGroups()
+}
+function removeGroup(name: string) {
+  wechatGroups.value = wechatGroups.value.filter(g => g !== name)
+  persistGroups()
+}
+function stopWechat() {
+  wxGeneration++
+  wechatActive.value = false
+  wechatPending.value = false
+  wechatStatus.value = '微信自动回复已停止'
+  void wxCall({ action: 'stop' })
+}
+async function startWechat() {
+  if (wechatActive.value || wechatPending.value) return true
+  if (!wechatGroups.value.length) {
+    wechatStatus.value = '请先添加微信接待名单（好友昵称或群名）'
+    showAppToast(wechatStatus.value, 'warning')
+    return false
+  }
+  const id = ++wxGeneration
+  wechatPending.value = true
+  const res = await wxCall({ action: 'start' })
+  if (wxGeneration !== id) return false
+  if (res.error) {
+    wechatPending.value = false
+    wechatStatus.value = String(res.error)
+    showAppToast(wechatStatus.value, 'warning')
+    return false
+  }
+  applyWechatUpdate(res)
+  wechatActive.value = true
+  wechatPending.value = false
+  wechatStatus.value = String(res.status || '微信自动回复已开启')
+  return true
+}
+async function startAll() {
+  // 先启动抖音（若失败会调用 stop 重置面板状态），随后独立启动微信，保证微信不被抖音绑定状态卡住。
+  await start()
+  await startWechat()
+}
+
 async function start() {
   const identity = resolveChatIdentity()
   const id = ++generation
   pending.value = true
   const fail = (e: unknown) => {
     if (id !== generation) return
-    stop()
+    stopDouyin()
     status.value = e instanceof Error ? e.message : '接待连接中断，请查看登录状态'
     showAppToast(status.value, 'warning')
   }
@@ -262,15 +347,15 @@ async function start() {
 </script>
 
 <template>
-  <button class="entry" type="button" :aria-pressed="active" :title="status" @click="openPanel">{{ active ? '接待中' : '自动接待' }}</button>
-  <dialog ref="panel" aria-label="小X抖音接待">
-    <strong>小X · 抖音自动回复</strong>
+  <button class="entry" type="button" :aria-pressed="active || wechatActive" :title="wechatActive && !active ? wechatStatus : status" @click="openPanel">{{ active || wechatActive ? '接待中' : '全渠道接待' }}</button>
+  <dialog ref="panel" aria-label="小X全渠道接待">
+    <strong>小X · 全渠道接待</strong>
     <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
-    <p>L5 起可自动接待。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
+    <p>L5 起可开启全渠道接待（抖音 + 微信）。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止全部接待。</p>
     <label v-if="legacy && !active">本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p v-if="primary && active">{{ relation ? relation + '。' : '' }}发送「关注抖音号 账号」或「关注 主页链接」可直接关注。昵称仅查候选，不会发私信。</p>
     <details v-if="primary && !legacy && binding">
-      <summary>仅聊天好友 · {{ guests.length }}</summary>
+      <summary>抖音仅聊天好友 · {{ guests.length }}</summary>
       <p>本人私信可发「添加聊天好友 昵称1、昵称2」。仅接待新私信，不执行任务，不使用你的个人记忆。补回只处理选中好友最后一段未回复来信。</p>
       <div v-for="slug in guests" :key="slug" class="friend">
         <span :title="slug">{{ guestInfo[slug]?.name || slug }} · {{ slug.slice(-6) }}</span>
@@ -280,10 +365,22 @@ async function start() {
         <button type="button" :disabled="loading || !guest.trim()" @click="changeContact()">添加</button></div>
       <span role="status">{{ contactStatus }}</span>
     </details>
-    <p role="status">{{ status }}</p>
+    <p role="status">抖音：{{ status }}</p>
+    <div class="sep"></div>
+    <section>
+      <strong>微信自动回复</strong>
+      <p>只自动回复下方接待名单里的微信好友或群，不在名单里的会话直接忽略。直接调用小X模型与知识库回复并自动发送。请保持本机微信主窗口可见（勿最小化）；开启期间切换会话时会短暂置前微信窗口。群名建议填写完整群名（不含人数）。</p>
+      <div class="friend"><input v-model="wechatGroupInput" aria-label="微信接待名单" placeholder="好友昵称或群名，回车添加" @keyup.enter="addGroup" />
+        <button type="button" :disabled="!wechatGroupInput.trim()" @click="addGroup">添加</button></div>
+      <div v-for="g in wechatGroups" :key="g" class="friend"><span>{{ g }}</span><button type="button" @click="removeGroup(g)">移除</button></div>
+      <p role="status">微信：{{ wechatStatus }}</p>
+      <details v-if="wechatLogs.length" class="wx-log"><summary>运行记录 · {{ wechatLogs.length }}</summary><p v-for="(line, idx) in wechatLogs.slice().reverse()" :key="idx">{{ line }}</p></details>
+      <button v-if="wechatActive" type="button" @click="stopWechat">仅停止微信</button>
+      <button v-else type="button" :disabled="wechatPending" @click="startWechat">仅开启微信</button>
+    </section>
     <footer><button type="button" @click="panel?.close()">收起</button>
-    <button v-if="active || pending" type="button" @click="stop">停止接待</button>
-    <button v-else type="button" :disabled="loading" @click="start">打开抖音接待</button></footer>
+    <button v-if="active || pending || wechatActive || wechatPending" type="button" @click="stop">停止全渠道接待</button>
+    <button v-else type="button" :disabled="loading || wechatPending" @click="startAll">开始全渠道接待</button></footer>
   </dialog>
 </template>
 
@@ -297,6 +394,9 @@ input { box-sizing:border-box; margin-top:6px; padding:10px; width:100%; border:
 .friend { display:flex; align-items:center; gap:8px; margin-block:6px }
 .friend span { overflow-wrap:anywhere; flex:1 }
 summary { cursor:pointer }
+.sep { border-top:1px solid #8884; margin:14px 0 }
+section strong { display:block; margin-bottom:8px }
+.wx-log p { margin:4px 0; font-size:12px; opacity:.78; line-height:1.45 }
 footer { display:flex; justify-content:flex-end; gap:8px }
 footer button:last-child { background:#225ce1; color:white }
 </style>

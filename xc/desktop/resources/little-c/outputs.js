@@ -63,5 +63,43 @@ export function outputs(){
       return '素材未载入，请检查格式和读取权限'
     }finally{loading=false}
   }
-  return {direct,stop:cues.stop,sample:cues.sample,source,project:(...args)=>board.project(...args,source('product'))}
+  async function play(url, shot='present'){
+    if(shot==='full'){
+      const layer=document.getElementById('scene')
+      const video=document.createElement('video')
+      video.src=url;video.playsInline=true;video.loop=false;video.muted=false
+      try{
+        await video.play()
+        if(!video.videoWidth)throw new Error('missing picture')
+        layer.appendChild(video)
+        for(const old of layer.querySelectorAll('video'))if(old!==video){old.pause();old.remove()}
+        cues.select('auto')
+        requestAnimationFrame(()=>layer.classList.add('on'))
+        return video
+      }catch(error){video.pause();video.remove();throw error}
+    }
+    board.replace()
+    const video=document.createElement('video')
+    video.src=url;video.playsInline=true;video.loop=false;video.muted=false
+    video.style.cssText='position:fixed;left:-9999px;top:-9999px;width:1px;height:1px'
+    document.body.appendChild(video)
+    try{
+      await video.play()
+      if(!video.videoWidth)throw new Error('missing picture')
+      board.replace(video)
+      cues.select(shot)
+      return video
+    }catch(error){video.pause();video.remove();throw error}
+  }
+  function clearVideo(){
+    board.replace()
+    const layer=document.getElementById('scene')
+    if(!layer)return
+    layer.classList.remove('on')
+    for(const video of layer.querySelectorAll('video'))video.dataset.closing='1'
+    setTimeout(()=>{
+      for(const video of layer.querySelectorAll('video[data-closing="1"]')){video.pause();video.remove()}
+    },650)
+  }
+  return {direct,play,clearVideo,stop:cues.stop,sample:cues.sample,source,project:(...args)=>board.project(...args,source('product'))}
 }

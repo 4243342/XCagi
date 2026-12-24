@@ -6,7 +6,7 @@ import { ElSwitch } from 'element-plus'
 import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 
 const props = defineProps<{ ready: boolean; speaking: boolean; manual: number; shots: Record<string,string>;
-  direct: (shot: string) => Promise<string> }>()
+  direct: (shot: string) => Promise<string>; run: (program: string) => Promise<string> }>()
 const emit = defineEmits<{ opening: [] }>()
 type Slot = { opening?: boolean; start: string; end: string; name: string; shot: string }
 const defaults = () => [
@@ -74,6 +74,25 @@ function save() {
   plan.value[selected.value] = draft.value
   draft.value = undefined
   persist()
+}
+function programFor(slot: Slot) {
+  const name = slot.name || ''
+  if (/午休|下班|自由活动|自由交流|刷抖音/.test(name)) return 'idle'
+  if (/上班问候|今日任务/.test(name)) return 'opening'
+  if (/实机演示/.test(name)) return 'demo'
+  if (/工作流程|流程展示/.test(name)) return 'workflow'
+  if (/公司宣传|宣传推广|合作咨询/.test(name)) return 'promo'
+  if (/案例分享/.test(name)) return 'case'
+  if (/自主学习|工具体验/.test(name)) return 'learning'
+  if (/产品介绍|产品演示|推销/.test(name)) return 'product'
+  return slot.shot === 'demo' ? 'demo' : slot.shot === 'solo' ? 'idle' : 'product'
+}
+async function test(slot: Slot) {
+  error.value = ''
+  if (!props.ready) return
+  if (auto.value && !held.value) setMode(true, true)
+  const result = await props.run(programFor(slot))
+  if (result && result.includes('失败')) error.value = result
 }
 function setMode(enabled: boolean, manual=false) {
   now.value = new Date()
@@ -146,7 +165,7 @@ const state = computed(() => !auto.value ? '已关闭' : held.value ? '已暂停
         <label><input type="checkbox" v-model="s.opening">开场</label>
         <button :disabled="rows.length===1" @click="draft.splice(i,1)">删除</button>
       </template>
-      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small></template>
+      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small><button class="run" :disabled="!ready" @click="test(s)">开始</button></template>
     </div>
     <footer v-if="draft"><button @click="draft.push({start:rows[rows.length-1].end,end:'',name:'',shot:'solo'})">＋ 添加时段</button>
       <button @click="draft=defaults()[selected]">恢复默认</button>
@@ -171,6 +190,7 @@ article button { border-color:#ffffff80 }
 [aria-pressed=true], [aria-current=time] { color:#513397; background:#f1ecff; font-weight:600 }
 nav, footer { margin:14px 0 }
 .slot { padding:9px; border-bottom:1px solid #8494aa25; font-size:14px }
+.slot .run { padding:4px 10px; font-size:12px; white-space:nowrap }
 time { font-variant-numeric:tabular-nums; width:119px; opacity:.85 }
 .slot>span { flex:1; overflow-wrap:anywhere }
 .slot>input { flex:1; min-width:100px }

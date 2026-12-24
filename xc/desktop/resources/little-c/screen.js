@@ -119,5 +119,5 @@ export function projector(){
     screen.traverse(mesh=>{mesh.material.opacity=opacity})
     renderer.render(screen,lens)
   }
-  return {project,replace(next){if(asset?.src){asset.pause();URL.revokeObjectURL(asset.src)}else asset?.close();asset=next;prior=lastMonitor=undefined}}
+  return {project,replace(next){if(asset?.src){asset.pause();asset.remove?.();if(asset.src.startsWith('blob:'))URL.revokeObjectURL(asset.src)}else asset?.close();asset=next;prior=lastMonitor=undefined}}
 }

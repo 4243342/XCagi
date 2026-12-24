@@ -14,7 +14,7 @@
         <ElDescriptionsItem label="本人主页">{{ hasProfile ? '已绑定' : '待核对' }}</ElDescriptionsItem>
         <ElDescriptionsItem label="仅聊天好友">{{ count }} 位</ElDescriptionsItem>
       </ElDescriptions>
-      <p>在小X对话的「自动接待」中管理好友和监听状态。企业客户消息请在企业工作台查看。</p>
+      <p>在小X对话的「全渠道接待」中管理抖音与微信的好友和监听状态。企业客户消息请在企业工作台查看。</p>
       <RouterLink class="btn" :to="{ name: 'chat' }">打开小X对话</RouterLink>
     </ElCard>
   </section>

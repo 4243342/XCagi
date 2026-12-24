@@ -5,6 +5,7 @@ const mock = vi.hoisted(() => ({
   open: vi.fn(), load: vi.fn(), show: vi.fn(), close: vi.fn(), speak: vi.fn(),
 }))
 vi.mock('electron', () => ({
+  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
   BrowserWindow: class {
     webContents = { setWindowOpenHandler: mock.open, on: vi.fn(), executeJavaScript: mock.speak }
     loadFile = mock.load
@@ -13,6 +14,7 @@ vi.mock('electron', () => ({
     isDestroyed = () => false
     setAspectRatio = vi.fn()
     setContentSize = vi.fn()
+    setPosition = vi.fn()
     once = vi.fn()
   },
 }))
