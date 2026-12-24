@@ -158,6 +158,57 @@ def load_employee_pack_from_disk(pack_id: str) -> dict[str, Any]:
     return _read_pack(pack_id, pdir)
 
 
+def _iter_installed_manifests():
+    from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+    seen: set[str] = set()
+    for root in _employee_roots():
+        try:
+            children = sorted(root.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.name.startswith(".") or not child.is_dir():
+                continue
+            try:
+                manifest = json.loads((child / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(manifest, dict):
+                continue
+            pid = str(manifest.get("id") or child.name).strip() or child.name
+            if pid in seen or is_retired_duty_employee_id(pid) or is_retired_duty_employee_id(child.name):
+                continue
+            seen.add(pid)
+            yield child.name, pid, manifest
+
+
+def resolve_employee_identifier(identifier: str) -> str:
+    """Resolve an exact installed pack_id/alias or unique display name to canonical pack_id."""
+    raw = str(identifier or "").strip()
+    if not raw or resolve_pack_dir(raw) is not None:
+        return raw
+    needle = raw.casefold()
+    matches: set[str] = set()
+    for dirname, pid, manifest in _iter_installed_manifests():
+        names = {str(manifest.get("name") or "").strip().casefold(), dirname.casefold()}
+        names.discard("")
+        if needle in names:
+            matches.add(pid)
+    return next(iter(matches)) if len(matches) == 1 else raw
+
+
+def available_pack_summaries(limit: int = 8) -> list[str]:
+    """Short human-readable pack hints for pack-not-found errors."""
+    summaries: list[str] = []
+    for _dirname, pid, manifest in _iter_installed_manifests():
+        name = str(manifest.get("name") or "").strip()
+        summaries.append(f"{pid}（{name}）" if name and name != pid else pid)
+        if len(summaries) >= max(1, int(limit)):
+            break
+    return summaries
+
+
 def company_duty_pack(pack_id: str, context: dict[str, Any]) -> dict[str, Any] | None:
     """Resolve only the release-owned employee, without publishing a discovery root."""
     from app.mod_sdk.product_plane import company_duty_session

@@ -31,6 +31,7 @@ from app.application.tool_execution_deadline import (
 from app.domain.task_lifecycle.failure_protocol import failure_details, recovery_decision
 from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
+    execution_result_proven_not_executed,
     execution_result_requires_reconciliation,
     execution_result_wait_reason,
 )
@@ -1082,7 +1083,11 @@ class AgentToolExecutor:
                 and not acknowledged_pending
                 and (
                     execution_result_requires_reconciliation(result)
-                    or (result.get("success") is not True and not call_read_only)
+                    or (
+                        result.get("success") is not True
+                        and not call_read_only
+                        and not execution_result_proven_not_executed(result)
+                    )
                 )
             )
         ):

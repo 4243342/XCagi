@@ -575,7 +575,10 @@ _SPECIAL_INPUT_SCHEMAS: dict[tuple[str, str], dict[str, Any]] = {
     ("employee", "execute"): _object_schema(
         ["task"],
         {
-            "employee_id": {"type": "string"},
+            "employee_id": {
+                "type": "string",
+                "description": "员工包ID（如 xc-smart-accountant，可通过 capability_search 或 employee.list 查询）；也可填已安装员工包的精确名称（如 XC智能会计）",
+            },
             "pack_id": {"type": "string"},
             "task": {"type": "string"},
             "input": {
