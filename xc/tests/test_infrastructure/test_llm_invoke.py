@@ -147,7 +147,10 @@ async def test_document_completion_preserves_the_callers_route_on_an_active_loop
         )
         assert value.choices[0].message.content == "{}"
         assert [call["model"] for call in calls] == ["chosen"]
-        assert calls[0]["response_format"] == {"type": "json_object"}
+        if route == "external":
+            assert calls[0]["response_format"] == {"type": "json_object"}
+        else:
+            assert "response_format" not in calls[0]
         assert calls[0]["timeout"] == 3
     (entry,) = ledger.list_model_usage_entries()
     assert entry["total_tokens"] == 5

@@ -445,7 +445,7 @@ def ai_kitten_report_export_docx(body: dict = Body(default_factory=dict)):
 
 
 @router.post("/api/ai/kitten/document/generate")
-def kitten_document_generate(body: dict = Body(default_factory=dict)):
+def kitten_document_generate(request: Request, body: dict = Body(default_factory=dict)):
     """根据自然语言描述由 LLM 起草结构并生成 Word 或 Excel 文件（直接下载）。"""
     payload = body or {}
     prompt = str(payload.get("prompt") or payload.get("message") or "").strip()
@@ -458,8 +458,10 @@ def kitten_document_generate(body: dict = Body(default_factory=dict)):
         )
     try:
         from app.application.facades.kitten_facade import generate_office_file
+        from app.application.modstore_conversation_app import request_model_scope
 
-        content, file_name = generate_office_file(prompt, cast("Literal['docx', 'xlsx']", fmt))
+        with request_model_scope(request):
+            content, file_name = generate_office_file(prompt, cast("Literal['docx', 'xlsx']", fmt))
         mime = (
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             if fmt == "xlsx"

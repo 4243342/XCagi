@@ -436,18 +436,71 @@ def create_owner_completion(
         )
 
 
+def _resolve_account_platform_client() -> tuple[Any, str] | None:
+    """Resolve the current account's Modstore platform client (never another account's token)."""
+    try:
+        from app.domain.shared_services.conversation.modstore_adapter import (
+            ModstoreOpenAICompatibleClient,
+            ModstorePlatformAdapter,
+            create_modstore_openai_client_from_request,
+        )
+        from app.http.request_context import get_current_http_request
+
+        request = get_current_http_request()
+        if request is not None:
+            client = create_modstore_openai_client_from_request(request)
+            if client.adapter.auth_token:
+                return client, f"{client.default_provider}/{client.default_model}"
+        from app.application.market_account import latest_session_market_token
+        from app.infrastructure.llm.model_admission import current_model_owner_id
+
+        owner = str(current_model_owner_id() or "").strip()
+        token = (
+            latest_session_market_token(user_id=int(owner))
+            if owner.isdigit() and int(owner) > 0
+            else ""
+        )
+        if not token:
+            return None
+        adapter = ModstorePlatformAdapter.from_session(auth_token=token)
+        adapter.user_id = None
+        client = ModstoreOpenAICompatibleClient(adapter)
+        return client, f"{client.default_provider}/{client.default_model}"
+    except RECOVERABLE_ERRORS:
+        return None
+
+
 def create_document_completion(*, messages: list[dict[str, str]], timeout: float) -> Any:
     from app.application.market_llm.responses import _to_openai_object
 
+    scoped = _resolved_scoped_client() if _scoped_client.get() is not None else None
+    if scoped is not None and getattr(scoped[0], "is_modstore_openai_compatible", False) and not scoped[0].adapter.auth_token:
+        scoped = None
+    platform = None
+    if scoped is None and resolve_mode() != "offline":
+        platform = _resolve_account_platform_client()
+    if scoped is not None:
+        client, model = scoped
+    elif platform is not None:
+        client, model = platform
+    else:
+        client, model = get_openai_compatible_client(), resolve_chat_model()
+
+    options: dict[str, Any] = {
+        "messages": messages,
+        "temperature": 0.35,
+        "max_tokens": 8192,
+        "timeout": timeout,
+    }
+    # Modstore 平台网关对部分在线模型拒绝 response_format（直接报网关错误）；
+    # 文档起草 prompt 已要求严格 JSON，并由 draft_document_spec 解析与校验。
+    if not getattr(client, "is_modstore_openai_compatible", False):
+        options["response_format"] = {"type": "json_object"}
     result = create_owner_completion(
-        get_openai_compatible_client(),
-        model=resolve_chat_model(),
+        client,
+        model=model,
         profile="document_generation",
-        messages=messages,
-        temperature=0.35,
-        max_tokens=8192,
-        timeout=timeout,
-        response_format={"type": "json_object"},
+        **options,
     )
     if result is None:
         raise RuntimeError("文档模型未返回有效结果")

@@ -154,8 +154,20 @@ def stream_runtime_event(event: dict[str, Any]) -> None:
         )
 
 
+_PLANNING_STOP_REASONS = frozenset(
+    {"tool_loop_detected", "tool_call_budget_exhausted", "model_call_budget_exhausted"}
+)
+
+
 def runtime_chat_files(result: dict[str, Any]) -> list[dict[str, Any]]:
     if result.get("ok") is not True or result.get("execution_state") != "completed":
+        if result.get("planning_stop_reason") in _PLANNING_STOP_REASONS:
+            files = result.get("output_artifacts")
+            if isinstance(files, list) and files:
+                return files
+            from app.domain.task_lifecycle.runtime_receipts import verified_receipt_artifacts
+
+            return verified_receipt_artifacts(result.get("business_receipts") or [])
         return []
     files = result.get("output_artifacts")
     return files if isinstance(files, list) else released_runtime_artifacts(result)
@@ -219,9 +231,15 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     if result.get("pending_approval"):
         text = "任务已进入审批，请通过审批入口处理；原任务及参数已保留。"
     if result.get("reconciliation_required"):
-        text = "本次执行结果尚需核对，请查看原任务和回执。如涉及写入，请勿重复提交。"
-        if result.get("native_failure_code") == "runtime_budget_exhausted":
-            text = "本轮执行超时，未收到完整的结束回执。" + text
+        if result.get("planning_stop_reason") in _PLANNING_STOP_REASONS:
+            text = (
+                "工具调用触发运行保护提前停止，已确认的回执与已生成文件已保留在下方，"
+                "可直接查看或补充条件继续完成。"
+            )
+        else:
+            text = "本次执行结果尚需核对，请查看原任务和回执。如涉及写入，请勿重复提交。"
+            if result.get("native_failure_code") == "runtime_budget_exhausted":
+                text = "本轮执行超时，未收到完整的结束回执。" + text
     if not (waiting or queued or result.get("pending_approval") or result.get("needs_user_input")):
         text = gateway_failure_message(
             result, reconciling=reconciling, not_started=explicitly_not_started, fallback=text

@@ -28,13 +28,19 @@ def base_runtime_result(run_id: str) -> dict[str, Any]:
     }
 
 
-def withhold_runtime_output(result: dict[str, Any], *, status: str, error: str) -> None:
+def withhold_runtime_output(
+    result: dict[str, Any], *, status: str, error: str, preserve_artifacts: bool = False
+) -> None:
     """Keep reviewed evidence, but retract an apparent success rejected by the host."""
     if isinstance(result.get("state_dimensions"), dict):
         result["state_dimensions"]["delivery_status"] = "withheld"
     result.pop("file_sources", None)
-    if files := result.pop("output_artifacts", None):
-        result["artifacts"] = [item for item in result.get("artifacts", []) if item not in files]
+    if not preserve_artifacts:
+        if files := result.pop("output_artifacts", None):
+            result["artifacts"] = [item for item in result.get("artifacts", []) if item not in files]
+        kept_output = "本轮结果未通过核验，未发布正文。"
+    else:
+        kept_output = result.get("output") or error
     result.update(
         ok=False,
         business_completed=False,
@@ -42,7 +48,7 @@ def withhold_runtime_output(result: dict[str, Any], *, status: str, error: str) 
         exit_status=status,
         execution_state=status,
         error=error,
-        output="本轮结果未通过核验，未发布正文。",
+        output=kept_output,
         session_messages=[
             message for message in result.get("session_messages", []) if message["role"] == "user"
         ],

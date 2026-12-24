@@ -75,6 +75,22 @@ MES_PERMISSIONS = {
     "mes.report": "登记生产工序报工",
 }
 
+OFFICE_DOCUMENT_PERMISSIONS = (
+    ("tool.generate_office_document.execute", "生成办公文档"),
+    ("tool.excel_toolkit.view", "读取 Excel 单元格内容"),
+    ("tool.excel_toolkit.structure", "读取 Excel 表结构"),
+    ("tool.excel_toolkit.merged", "读取 Excel 合并单元格"),
+    ("tool.excel_toolkit.styles", "读取 Excel 样式"),
+    ("tool.excel_analyzer.analyze", "分析 Excel 表格"),
+    ("tool.ocr.analyze", "OCR 图像文字分析"),
+    ("tool.ocr.extract", "OCR 字段提取"),
+    ("tool.ocr.recognize", "OCR 文字识别"),
+    ("tool.ocr.recognize_and_extract", "OCR 识别并提取"),
+    ("tool.template_extract.extract", "提取模板字段"),
+    ("tool.template_extract.view", "查看模板提取结构"),
+)
+_OFFICE_DOCUMENT_CODES = [code for code, _ in OFFICE_DOCUMENT_PERMISSIONS]
+
 
 DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
     {"name": "查看供应链补货计划", "code": "scm.plan.view", "module": "scm"},
@@ -123,6 +139,10 @@ DEFAULT_PERMISSIONS: list[_PermissionSeed] = [
     {"name": "查询库存流水", "code": "tool.inventory.query_transactions", "module": "inventory"},
     {"name": "登记财务流水", "code": "tool.finance.create_transaction", "module": "finance"},
     {"name": "查看财务流水", "code": "tool.finance.ledger_query", "module": "finance"},
+    *[
+        {"name": name, "code": code, "module": "office"}
+        for code, name in OFFICE_DOCUMENT_PERMISSIONS
+    ],
 ]
 
 DEFAULT_ROLES: list[_RoleSeed] = [
@@ -158,6 +178,7 @@ DEFAULT_ROLES: list[_RoleSeed] = [
             "tool.inventory.query_transactions",
             "tool.finance.create_transaction",
             "tool.excel_analysis.export",
+            *_OFFICE_DOCUMENT_CODES,
         ],
     },
     {
@@ -203,6 +224,7 @@ DEFAULT_ROLES: list[_RoleSeed] = [
             "tool.inventory.stock_out",
             "tool.inventory.query_transactions",
             "tool.finance.create_transaction",
+            *_OFFICE_DOCUMENT_CODES,
         ],
     },
     {
@@ -245,6 +267,7 @@ DEFAULT_ROLES: list[_RoleSeed] = [
             "tool.inventory.stock_out",
             "tool.inventory.query_transactions",
             "tool.finance.create_transaction",
+            *_OFFICE_DOCUMENT_CODES,
         ],
     },
 ]

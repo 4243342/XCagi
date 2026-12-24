@@ -751,7 +751,7 @@ class XiaoxBindingStore:
             verified = (
                 execution
                 and result.get("success") is True
-                and result.get("verified") is True
+                and (result.get("verified") is True or result.get("contract_checked") is True)
                 and result.get("status") == "completed"
             )
             if (verified or screen) and outcome not in seen:

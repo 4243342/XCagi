@@ -483,6 +483,7 @@ async def run_xiaox_agent(
                     result,
                     status="blocked",
                     error="原生轮次终态缺失，原任务与回执已保留；不得重复执行未知效果。",
+                    preserve_artifacts=bool(budget_stop),
                 )
                 result.update(
                     native_failure_code=original_error,
