@@ -1,0 +1,49 @@
+{
+  "id": "xcagi-long-recorder",
+  "name": "长录屏",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "录制整块屏幕和系统声音，按设定时长自动分段保存，支持 Windows 与 macOS 长时间连续录屏。",
+  "artifact": "mod",
+  "scope": "global",
+  "public_listing": true,
+  "primary": false,
+  "industry": "通用",
+  "tags": [
+    "录屏",
+    "长录屏",
+    "系统声音",
+    "Windows",
+    "macOS"
+  ],
+  "dependencies": {
+    "xcagi": ">=1.0.1.0"
+  },
+  "backend": {},
+  "hooks": {},
+  "comms": {
+    "exports": []
+  },
+  "frontend": {
+    "menu": [
+      {
+        "id": "mod-xcagi-long-recorder",
+        "label": "长录屏",
+        "icon": "fa-video",
+        "path": "/mod/xcagi-long-recorder/workspace"
+      }
+    ],
+    "runtime": {
+      "sdk_version": 1,
+      "source": "frontend/src/index.js",
+      "entry": "frontend/runtime/index.js",
+      "routes": [
+        {
+          "path": "/mod/xcagi-long-recorder/workspace",
+          "title": "长录屏"
+        }
+      ],
+      "compiler": "vue"
+    }
+  }
+}

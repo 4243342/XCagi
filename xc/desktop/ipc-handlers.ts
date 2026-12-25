@@ -1,4 +1,5 @@
 import { liveStudio } from './live-studio'
+import { handleScreenRecorderAction, registerScreenRecorderWindowIpc } from './screen-recorder'
 import { Notification, app, clipboard, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { createAdminCenter } from './admin-center'
@@ -398,5 +399,15 @@ export function registerDesktopIpcHandlers(): void {
     const result = await captureFullScreenScreenshot()
     broadcastToRenderer('xcagi:screenshot-captured', result)
     return result
+  })
+
+  // 长录屏：仅主窗口主框架可控制；隐藏录制窗口的数据通道单独注册来源校验。
+  registerScreenRecorderWindowIpc()
+  handleTrusted('xcagi:screen-recorder', (event, action: unknown, payload: unknown) => {
+    const win = desktopRuntime.mainWindow
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
+      return { ok: false, error: '请在桌面主窗口操作', status: null }
+    }
+    return handleScreenRecorderAction(String(action || ''), payload)
   })
 }

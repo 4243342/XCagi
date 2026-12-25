@@ -54,6 +54,7 @@ import {
   setAutoLaunchEnabled,
 } from './app-shell'
 import { registerDesktopIpcHandlers } from './ipc-handlers'
+import { shutdownScreenRecorder } from './screen-recorder'
 import { syncWindowsBackupTasks } from './backup-task-sync'
 
 // 与 paths.py / 安装器太阳鸟种子目录一致（勿用 package.json 默认 xcagi-desktop）
@@ -143,6 +144,7 @@ function bootstrap(): void {
     app.on('before-quit', () => {
       app.isQuitting = true
       stopBackendHealthWatchdog()
+      void shutdownScreenRecorder()
     })
     // before-quit and will-quit can still be cancelled; only a confirmed quit
     // after the owned writer stopped is evidence of a clean session.
@@ -157,7 +159,7 @@ function bootstrap(): void {
       }
       event.preventDefault()
       if (!desktopRuntime.backendShutdownPromise) {
-        desktopRuntime.backendShutdownPromise = stopBackend().then(() => {
+        desktopRuntime.backendShutdownPromise = Promise.all([stopBackend(), shutdownScreenRecorder()]).then(() => {
           desktopRuntime.backendShutdownComplete = true
           app.quit()
         }, error => {

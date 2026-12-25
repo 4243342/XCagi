@@ -1,5 +1,5 @@
 {
-  "lines": 3129214,
+  "lines": 3132589,
   "updated": "2026-12-25",
-  "note": "棘轮下调"
+  "note": "用户明确要求实现「长录屏」模块并上架模块市场（Windows+macOS）：新增桌面端主进程调度 screen-recorder.ts、macOS ScreenCaptureKit 原生助手 screen-recorder.swift、Windows 回环录制窗口资源、单测，以及运行时 Mod 前端（Vue 页面+构建产物）共新增约 3375 行维护代码，无既有代码删除；批准人：用户（本轮需求）。"
 }

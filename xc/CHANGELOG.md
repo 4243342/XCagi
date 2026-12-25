@@ -1,4 +1,5 @@
 ## Unreleased
+- 新增「长录屏」模块并上架模块市场（支持 Windows 与 macOS）：录制整块屏幕与系统声音（不采集麦克风），默认 1080p/10 帧、每 15 分钟自动分段保存到 `XCMAX录屏` 目录，支持暂停/继续/停止、保存目录与清晰度/帧率/分段时长设置、磁盘空间保护；macOS 使用原生 ScreenCaptureKit 助手，Windows 使用 Electron 系统回环采集，桌面端未授权时给出系统设置指引。
 - 补齐 XC智能会计员工包签名发布链路：上架脚本用生产 Ed25519 私钥签名并经宿主内置受信公钥验签后才允许入库（缺密钥 fail-closed），员工包升至 1.1.2，使下载的 `.xcemp` 可直接拖入桌面窗口通过强制验签安装。
 - 修复非模板 `generate_office_document` 传 `rows`/`values` 未显式指定 `output_format` 时实际默认产出 `.xlsx`、后置独立核验却默认按 `.docx` 校验而误报 `result_artifact_invalid` 的不一致：回读核验后缀默认值与生成器对齐，显式 `output_format` 与产物不符仍严格判失败。
 - 修复两个 AI 员工无法工作与无法生成单据的根因：按模板生成 Word（.docx）单据不再被后置核验误按 .xlsx 拦截（显式 output_format 仍严格核对格式）；generate_office_document 传 rows/values 时写出真实表格不丢数据并补全字段说明；子任务 required_capabilities 校验为已授权子集后不再剔除其他员工已授权工具；补全知识库 delete_document 与文件上传 ingest_document 独立回读核验；修复面板员工执行共享登录会话与父任务不可重放标记冲突导致后续执行报 conversation_changed / reconciliation_required 的问题；小C遇到工具未注册/未授权时如实说明工具原因且不泄漏未核实数字；补齐 excel_import.office_stage/import_records 权限种子；修复 Excel 生成员工支持内联表格直接出 xlsx 并返回顶层 output_path、两个员工包版本号不一致与提示词工具参数说明，及 agent 处理器按接口签名透传模型参数。

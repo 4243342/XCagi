@@ -86,6 +86,7 @@ SOURCE_ONLY_MODS = frozenset(
         "xcagi-data-key-audit",
         "xcagi-scm",
         "xcagi-mes",
+        "xcagi-long-recorder",
     }
 ) | _store_employee_ids()
 

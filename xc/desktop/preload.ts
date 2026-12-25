@@ -39,6 +39,13 @@ contextBridge.exposeInMainWorld('xcagiDesktop', {
     ipcRenderer.invoke('xcagi:report-error', payload),
   consumeReleaseNotes: () => ipcRenderer.invoke('xcagi:consume-release-notes'),
   captureScreenshot: () => ipcRenderer.invoke('xcagi:capture-screenshot'),
+  screenRecorder: (action: string, payload?: unknown) =>
+    ipcRenderer.invoke('xcagi:screen-recorder', action, payload),
+  onScreenRecorderStatus: (callback: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown) => callback(status)
+    ipcRenderer.on('xcagi:screen-recorder-status', listener)
+    return () => ipcRenderer.removeListener('xcagi:screen-recorder-status', listener)
+  },
   confirmLocalControl: process.argv.includes('--xcagi-main-workspace')
     ? (nonce: string) => ipcRenderer.invoke('xcagi:confirm-local-control', nonce) : undefined,
   adminCenter: process.argv.includes('--xcagi-main-workspace')

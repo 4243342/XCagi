@@ -14,6 +14,8 @@ files:
   - resources/icon.png
   - resources/splash.html
   - resources/live-stage.html
+  - resources/screen-recorder.html
+  - resources/recorder-window.js
   - resources/little-c/**
 extraResources:
   - from: ../dist/xcagi-backend
@@ -30,6 +32,9 @@ extraResources:
     to: build-info.json
   - from: resources/splash.html
     to: splash.html
+  # macOS 长录屏原生 ScreenCaptureKit 助手源码（运行时编译到用户数据目录）
+  - from: native/screen-recorder.swift
+    to: native/screen-recorder.swift
 publish:
   provider: generic
   url: https://xiu-ci.com/releases/stable/
@@ -86,7 +91,7 @@ mac:
   # Data files are sealed by their containing bundle signature and must not
   # receive standalone code signatures (which also multiplies TSA requests).
   signIgnore:
-    - "\\.(asar|pak|json|jsonl|gz|zip|tar|dat|bin|wasm|onnx|pt|exe|png|jpe?g|gif|webp|svg|ico|icns|txt|strings|md|html?|css|m?js|cjs|map|py|pyc|pyo|ya?ml|toml|ini|cfg|csv|tsv|xml|plist|nib|car|woff2?|ttf|otf|eot|wav|mp3|m4a|aac|ogg|flac|mp4|mov|webm|pdf|docx?|xlsx?|pptx?|db|sqlite|db-shm|db-wal)$"
+    - "\\.(asar|pak|json|jsonl|gz|zip|tar|dat|bin|wasm|onnx|pt|exe|png|jpe?g|gif|webp|svg|ico|icns|txt|strings|md|html?|css|m?js|cjs|map|py|pyc|pyo|swift|ya?ml|toml|ini|cfg|csv|tsv|xml|plist|nib|car|woff2?|ttf|otf|eot|wav|mp3|m4a|aac|ogg|flac|mp4|mov|webm|pdf|docx?|xlsx?|pptx?|db|sqlite|db-shm|db-wal)$"
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
