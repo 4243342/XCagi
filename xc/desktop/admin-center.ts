@@ -1,10 +1,11 @@
 import { reception } from './douyin-reception'
 import { wechatReception } from './wechat-reception'
-import { WebContentsView, clipboard, session, type BrowserWindow, type Session } from 'electron'
+import { WebContentsView, clipboard, dialog, session, type BrowserWindow, type Session } from 'electron'
 import { createHmac, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { desktopWorkspaceToken } from './backend-env'
 import { DEFAULT_PORT } from './desktop-config'
+import { liveStudio } from './live-studio'
 import { desktopRuntime, hasVerifiedDesktopBackend, isLiveDesktopBackend } from './runtime-state'
 import { waitForBackendPing } from './backend-process'
 
@@ -109,6 +110,21 @@ export function createAdminCenter(win: BrowserWindow, confirm: (nonce: unknown, 
         if (!attached() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal))
           return ''
         return clipboard.readText()
+      })
+      page.ipc.handle('xcagi:admin-live-stage', async (event, action: unknown, input: unknown) => {
+        if (!live() || win.isDestroyed() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal))
+          return '请在桌面主窗口操作'
+        const { liveStage } = await import('./live-stage.js')
+        return liveStage(action, input, win.webContents.session)
+      })
+      page.ipc.handle('xcagi:admin-live-studio', (event, action: unknown) => {
+        if (!live() || win.isDestroyed() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal))
+          return { state: 'blocked', message: '请在桌面主窗口操作' }
+        return liveStudio(action, async account => (await dialog.showMessageBox(win, {
+          type: 'warning', title: '小X直播', message: '确认使用「' + account + '」公开开播？',
+          detail: '请先核对直播伴侣的画面和声音。确认后可能立即对外直播。',
+          buttons: ['取消', '确认开播'], defaultId: 0, cancelId: 0,
+        })).response === 1)
       })
     }
     page.on('dom-ready', () => {

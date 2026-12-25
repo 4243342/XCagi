@@ -27,7 +27,7 @@ export const ADMIN_SIDEBAR_SECTIONS = [
   },
   {
     id: 'business', label: '经营', iconClass: 'fa-line-chart',
-    keys: ['market-overview', 'founder-autonomy', 'server-functions', 'data-sources'],
+    keys: ['market-overview', 'founder-autonomy', 'server-functions', 'data-sources', 'live-studio'],
   },
   {
     id: 'tickets', label: '工单', iconClass: 'fa-ticket',
@@ -56,6 +56,7 @@ export const ADMIN_OPERATOR_AUX_MENU_ITEMS: CoreMenuCatalogItem[] = [
   { key: 'persy-knowledge', name: '知识库', iconClass: 'fa-book' },
   { key: 'data-sources', name: '客来来', iconClass: 'fa-comments' },
   { key: 'tools', name: '工具表', iconClass: 'fa-wrench' },
+  { key: 'live-studio', name: '小X直播', iconClass: 'fa-video' },
 ]
 
 /** 管理员宿主 core/aux 可见 key（不含运维顶栏三项） */
@@ -71,6 +72,7 @@ export const ADMIN_OPERATOR_VISIBLE_CORE_KEYS = new Set([
   'im',
   'tools',
   'data-sources',
+  'live-studio',
   'chat-debug',
   'desktop-runtime',
   'duty-roster-graph',

@@ -308,6 +308,7 @@ export function useVisibleNavItems() {
           if (String(accountProfileStore.userRole || '').startsWith('tenant:')) return false
           const navKey = normalizeModSidebarNavKey(String(item.key || ''))
           if (shouldHideAttendanceModSidebarMenu(navKey)) return false
+          if (item.modId === 'x-live-studio' || navKey === 'mod-x-live-studio' || navKey === 'x-live-studio') return false
           if (industryId.value !== '考勤' && item.modId === 'xcagi-erp-domain-bridge' && navKey.startsWith('mod-erp-') && !industryKeys.has(navKey.slice('mod-erp-'.length))) return false
           if (
             roleMenuProfile.value.role === 'enterprise-user' &&

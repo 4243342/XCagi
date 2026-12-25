@@ -17,8 +17,13 @@ async function runSlot(program: string) {
 
 type Status = { state: string; account?: string; message: string }
 type Action = 'check' | 'open' | 'start'
-const bridge = (window as Window & { xcagiDesktop?: { liveStudio?: (action: Action) => Promise<Status> } }).xcagiDesktop?.liveStudio
-const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string, text?: string) => Promise<string> } }).xcagiDesktop?.liveStage
+type LiveBridge = {
+  liveStudio?: (action: Action) => Promise<Status>
+  liveStage?: (action: string, text?: string) => Promise<string>
+}
+const liveWindow = window as Window & { xcagiDesktop?: LiveBridge; xcagiAdminLive?: LiveBridge }
+const bridge = liveWindow.xcagiDesktop?.liveStudio || liveWindow.xcagiAdminLive?.liveStudio
+const stage = liveWindow.xcagiDesktop?.liveStage || liveWindow.xcagiAdminLive?.liveStage
 const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
 const live = ref(false)
 const opening = ref(false), listening = ref(false), connecting = ref(false)
