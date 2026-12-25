@@ -195,7 +195,7 @@ describe('screen recorder session state', () => {
     testOnly.handleWindowsChunk({ index: 1, final: false, data: chunk('first-') })
     testOnly.handleWindowsChunk({ index: 1, final: false, data: chunk('second') })
     testOnly.handleWindowsChunk({ index: 1, final: true, durationSeconds: 12.5 })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await testOnly.awaitPendingWindowsFinalize()
     const status = buildScreenRecorderStatus()
     expect(status.segments).toHaveLength(1)
     const segment = status.segments[0]
