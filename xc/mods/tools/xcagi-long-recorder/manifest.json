@@ -1,7 +1,7 @@
 {
   "id": "xcagi-long-recorder",
   "name": "长录屏",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "录制整块屏幕和系统声音，按设定时长自动分段保存，支持 Windows 与 macOS 长时间连续录屏。",
   "artifact": "mod",
