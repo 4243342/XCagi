@@ -1,5 +1,5 @@
 {
-  "lines": 3135151,
+  "lines": 3135419,
   "updated": "2026-12-25",
-  "note": "修复 Windows 长录屏停止时未等待最后分段落盘完成的竞态（screen-recorder.ts 净增 23 行、CHANGELOG 1 行），批准人：用户（要求 Windows 与 macOS 一并完成）。"
+  "note": "修复 Windows 桌面端问题并补充回归测试（发现根目录、员工包投影、强制验签、未登录请求、index 缓存、回执 409、崩溃过滤）"
 }

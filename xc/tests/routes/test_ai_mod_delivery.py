@@ -70,7 +70,6 @@ async def test_ai_mod_delivery_installs_only_completed_valid_owned_export() -> N
         activate=True,
         authorization="Bearer market-token",
         download_path="/v1/mod-sync/export-zip/leave-approval",
-        verify_signature=False,
     )
 
 

@@ -93,6 +93,17 @@ def list_mod_items() -> list[ModItem]:
         for x in discovered
         if isinstance(x, dict) and str(x.get("id", "")).strip()
     }
+    try:
+        from app.infrastructure.mods.employee_registry import get_employee_registry
+        from app.infrastructure.mods.mod_manager import get_mod_manager
+
+        for row in get_employee_registry(get_mod_manager().mods_root).list_for_mods_api():
+            mid = str(row.get("id", "")).strip() if isinstance(row, dict) else ""
+            if mid and mid not in seen:
+                seen.add(mid)
+                discovered.append(row)
+    except RECOVERABLE_ERRORS as e:
+        logger.warning("employee registry merge skipped: %s", e)
     rows = _load_json_rows()
     catalog: list[dict] = list(rows) if rows is not None else list(_BUILTIN_RAW)
     tail = [x for x in catalog if isinstance(x, dict) and str(x.get("id", "")).strip() not in seen]

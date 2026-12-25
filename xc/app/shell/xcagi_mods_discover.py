@@ -99,14 +99,21 @@ def xcagi_root() -> Path | None:
 
 
 def mods_dir() -> Path | None:
-    """优先 ``XCAGI_MODS_DIR``（直接指向 ``.../XCAGI/mods``），否则 ``<xcagi_root>/mods``。"""
-    raw_mods = os.environ.get("XCAGI_MODS_DIR", "").strip()
-    if raw_mods:
+    """优先桌面/部署显式指定的 Mods 目录，否则 ``<xcagi_root>/mods``。
+
+    ``XCAGI_MODS_ROOT`` 是 ModManager 写入的当前账号 Mods 根目录（桌面打包后位于
+    userData/mods）；忽略它会让发现逻辑回退到只读内置 ``mods/``，看不到已安装的
+    行业 Mod 与市场员工包。``XCAGI_MODS_DIR`` 保留给直接指向 mods 目录的旧配置。
+    """
+    for env_name in ("XCAGI_MODS_ROOT", "XCAGI_MODS_DIR"):
+        raw_mods = os.environ.get(env_name, "").strip()
+        if not raw_mods:
+            continue
         p = Path(raw_mods).expanduser().resolve()
         if p.is_dir():
-            logger.info("xcagi_mods_discover: using XCAGI_MODS_DIR %s", p)
+            logger.debug("xcagi_mods_discover: using %s %s", env_name, p)
             return p
-        logger.warning("xcagi_mods_discover: XCAGI_MODS_DIR is not a directory: %s", p)
+        logger.warning("xcagi_mods_discover: %s is not a directory: %s", env_name, p)
     root = xcagi_root()
     if not root:
         return None

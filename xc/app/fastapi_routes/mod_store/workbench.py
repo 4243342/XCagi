@@ -115,5 +115,4 @@ class WorkbenchDelivery:
             activate=True,
             authorization=authorization,
             download_path=f"/v1/mod-sync/export-zip/{quote(mod_id, safe='')}",
-            verify_signature=False,
         )

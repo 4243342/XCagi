@@ -57,33 +57,21 @@ class LocalCommands:
                     )
         except RECOVERABLE_ERRORS:
             self._logger.warning("mod store install token resolve skipped", exc_info=True)
-        # 显式关闭验签仅对市场员工包生效（见 PackageInstaller.from_catalog）；其它制品仍强制验签。
-        # 注意不能走 request_payload：safe_text(False) 会被压成空串，布尔值会丢失。
-        verify_signature = True
+        # 市场包一律强制验签；这里只保留明确的仅安装意图（JSON false/0）。
         try:
             if "application/json" in (request.headers.get("content-type") or "").lower():
                 raw_body = await request.json()
                 if isinstance(raw_body, dict):
-                    # JSON false/0 被文本归一化丢弃，保留明确的仅安装意图。
                     raw_activate = raw_body.get("activate")
                     if raw_activate is False or raw_activate == 0:
                         activate = False
-                if isinstance(raw_body, dict) and "verify_signature" in raw_body:
-                    verify_signature = str(
-                        raw_body.get("verify_signature")
-                    ).strip().lower() not in {
-                        "0",
-                        "false",
-                        "no",
-                    }
         except RECOVERABLE_ERRORS:
-            self._logger.warning("mod store install verify_signature parse skipped", exc_info=True)
+            self._logger.warning("mod store install body parse skipped", exc_info=True)
         return await self._install(
             pkg_id,
             version,
             activate=activate,
             authorization=authorization,
-            verify_signature=verify_signature,
         )
 
     async def install_industry_seed(self, request: Request) -> ModStoreInstallResult:

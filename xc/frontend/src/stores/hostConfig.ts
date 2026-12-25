@@ -3,6 +3,7 @@
  */
 import { ref } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
+import { hasKnownEnterpriseSession } from '@/utils/authSessionCache'
 import type { IndustryPreset } from '@/constants/industryPresets'
 
 export type EmployeeRegistryRules = {
@@ -58,20 +59,23 @@ export async function bootstrapHostConfig(): Promise<void> {
   if (loaded.value) return
   if (bootstrapInFlight) return bootstrapInFlight
   bootstrapInFlight = (async () => {
+    const authenticated = hasKnownEnterpriseSession()
     try {
       const [presetsData, catalogWrap, rulesData, profileWrap] = await Promise.all([
         fetchSystemJson<{
           preset_ids?: string[]
           presets?: Record<string, IndustryPreset>
         }>('/api/system/industry-presets'),
-        fetchSystemJson<{
-          catalog?: {
-            default_mod_ids?: string[]
-            default_employee_ids?: string[]
-            split_mod_entries?: WorkflowCatalogEntry[]
-          }
-          workflow_delivery?: string
-        }>('/api/system/workflow-employee-catalog'),
+        authenticated
+          ? fetchSystemJson<{
+              catalog?: {
+                default_mod_ids?: string[]
+                default_employee_ids?: string[]
+                split_mod_entries?: WorkflowCatalogEntry[]
+              }
+              workflow_delivery?: string
+            }>('/api/system/workflow-employee-catalog')
+          : Promise.resolve(null),
         fetchSystemJson<EmployeeRegistryRules>('/api/system/employee-registry-rules'),
         fetchSystemJson<{ profile?: Record<string, unknown> }>('/api/system/host-profile'),
       ])
@@ -109,7 +113,8 @@ export async function bootstrapHostConfig(): Promise<void> {
         if (delivery) workflowDelivery.value = String(delivery)
       }
 
-      loaded.value = true
+      // 未登录时不请求需要身份的员工目录；保留未加载状态，登录后再次 bootstrap 补齐。
+      loaded.value = authenticated
       loadError.value = null
     } catch (e) {
       loadError.value = e instanceof Error ? e.message : String(e)

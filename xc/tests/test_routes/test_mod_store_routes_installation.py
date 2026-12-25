@@ -173,6 +173,43 @@ class TestInstallRoute:
                 resp = client.post("/install", json={"package_file": "my-mod:2.0"})
         assert resp.status_code == 200
 
+    def test_install_request_cannot_disable_signature_verification(self):
+        with self._patch_install() as mock_install:
+            with store_client() as client:
+                resp = client.post(
+                    "/install",
+                    json={
+                        "pkg_id": "my-mod",
+                        "version": "1.0",
+                        "verify_signature": False,
+                    },
+                )
+        assert resp.status_code == 200
+        assert "verify_signature" not in mock_install.await_args.kwargs
+
+
+class TestFromCatalogSignature:
+    @pytest.mark.asyncio
+    async def test_from_catalog_always_verifies_signature(self):
+        from app.fastapi_routes.mod_store.packages import PackageInstaller
+
+        installer = PackageInstaller(
+            get_json=AsyncMock(return_value={}),
+            download=AsyncMock(),
+            normalize_catalog=lambda path: path,
+            normalize_upload=lambda path: path,
+            artifact=lambda path: "employee_pack",
+            mods=MagicMock,
+            employees=MagicMock,
+            foundation=AsyncMock(),
+            logger=MagicMock(),
+        )
+        installer._install = MagicMock(
+            return_value=store_routes.ModStoreInstallResult(success=True, message="ok")
+        )
+        await installer.from_catalog("office-pack", "1.0")
+        assert installer._install.call_args.kwargs["verify_signature"] is True
+
 
 class TestReloadEmployeesRoute:
     def test_returns_success(self):

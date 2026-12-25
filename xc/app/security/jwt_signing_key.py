@@ -119,7 +119,7 @@ def resolve_jwt_signing_key() -> str:
             _cached_path = path
             _cached_secret = persisted
             if not _warned_persisted:
-                logger.warning(
+                logger.info(
                     "SECRET_KEY 未配置，JWT 使用持久化实例密钥 %s（跨重启保持 token 有效）",
                     path,
                 )

@@ -56,8 +56,12 @@ export async function uploadCrashReports(options: CrashReportingOptions): Promis
   try {
     const crashDir = app.getPath('crashDumps')
     const entries = await fs.promises.readdir(crashDir, { withFileTypes: true })
+    // Crashpad 会在同目录写入 metadata / settings 等非转储文件；只上报真实 minidump。
     const pending = entries.filter(
-      entry => entry.isFile() && !entry.name.endsWith('.uploaded') && !entry.name.endsWith('.uploading'),
+      entry => entry.isFile()
+        && entry.name.toLowerCase().endsWith('.dmp')
+        && !entry.name.endsWith('.uploaded')
+        && !entry.name.endsWith('.uploading'),
     )
     if (!pending.length) return
 
@@ -68,6 +72,8 @@ export async function uploadCrashReports(options: CrashReportingOptions): Promis
       const markerPath = path.join(markerDir, `${entry.name}.ok`)
       if (fs.existsSync(markerPath)) continue
       try {
+        const stat = await fs.promises.stat(filePath)
+        if (!stat.isFile() || stat.size === 0) continue
         const fileBuffer = await readCrashDump(filePath)
         const formData = new FormData()
         formData.append('minidump', new Blob([fileBuffer]), entry.name)

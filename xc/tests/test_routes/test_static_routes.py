@@ -77,7 +77,7 @@ class TestIndexRoute:
             ):
                 resp = client.get("/")
                 assert resp.status_code == 200
-                assert "Vue" in resp.text
+                assert "Vue" in resp.text and "no-store" in resp.headers["cache-control"]
 
     def test_falls_back_to_legacy_template(self, client):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -92,7 +92,7 @@ class TestIndexRoute:
             ):
                 resp = client.get("/")
                 assert resp.status_code == 200
-                assert "Legacy" in resp.text
+                assert "Legacy" in resp.text and "no-store" in resp.headers["cache-control"]
 
 
 # ── Static file serving ──────────────────────────────────────

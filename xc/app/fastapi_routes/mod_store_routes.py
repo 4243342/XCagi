@@ -286,7 +286,6 @@ async def _install_from_catalog(
     authorization: str = "",
     download_path: str = "",
     expected_sha256: str = "",
-    verify_signature: bool = True,
 ) -> ModStoreInstallResult:
     return await _packages().from_catalog(
         pkg_id,
@@ -295,7 +294,6 @@ async def _install_from_catalog(
         authorization=authorization,
         download_path=download_path,
         expected_sha256=expected_sha256,
-        verify_signature=verify_signature,
     )
 
 

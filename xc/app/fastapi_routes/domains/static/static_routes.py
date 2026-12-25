@@ -10,7 +10,7 @@ import shutil
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from app.fastapi_routes.spa_fallback import vue_root_file_response
+from app.fastapi_routes.spa_fallback import _INDEX_CACHE_HEADERS, vue_root_file_response
 from app.infrastructure.auth.dependencies import get_logged_in_user, require_permission
 from app.traditional_mode_fs import (
     ROOT_DIR,
@@ -50,10 +50,10 @@ def gap_batch1_index():
     base_dir = get_base_dir()
     vue_index = os.path.join(base_dir, "templates", "vue-dist", "index.html")
     if os.path.exists(vue_index):
-        return FileResponse(vue_index, media_type="text/html")
+        return FileResponse(vue_index, media_type="text/html", headers=_INDEX_CACHE_HEADERS)
     legacy = os.path.join(base_dir, "templates", "ai_assistant_console.html")
     if os.path.exists(legacy):
-        return FileResponse(legacy, media_type="text/html")
+        return FileResponse(legacy, media_type="text/html", headers=_INDEX_CACHE_HEADERS)
     return JSONResponse({"success": False, "message": "前端模板未找到"}, status_code=404)
 
 

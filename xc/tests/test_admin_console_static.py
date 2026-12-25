@@ -29,6 +29,22 @@ def test_admin_console_static_serves_history_fallback(monkeypatch, tmp_path: Pat
     assert "console.log('admin')" in asset.text
 
 
+def test_desktop_without_admin_dist_skips_without_missing_warning(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("app.utils.deployment.is_desktop_mode", lambda: True)
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"x" * 64)
+    monkeypatch.setattr(static_mounts, "get_base_dir", lambda: str(tmp_path))
+    missing = []
+    monkeypatch.setattr(
+        static_mounts, "_note_missing_dist", lambda *args, **kwargs: missing.append(args)
+    )
+
+    static_mounts.mount_admin_console_static(FastAPI())
+
+    assert missing == []
+
+
 def test_admin_entry_is_not_cached_across_releases(monkeypatch, tmp_path: Path) -> None:
     dist = tmp_path / "templates" / "admin-vue-dist"
     assets = dist / "assets" / "js"

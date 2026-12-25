@@ -4,10 +4,14 @@ import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRun
 import { fetchEmployeeDirectory, invalidateEmployeeDirectoryCache } from './employeeDirectory'
 
 const request = vi.hoisted(() => ({ fetch: vi.fn(), modId: '' }))
+const session = vi.hoisted(() => ({ known: true }))
 vi.mock('@/utils/apiBase', () => ({
   apiFetch: request.fetch,
   getActiveExtensionModHeaders: () => ({ 'X-XCAGI-Active-Mod-Id': request.modId }),
   getClientModsUiOffHeader: () => ({}),
+}))
+vi.mock('@/utils/authSessionCache', () => ({
+  hasKnownEnterpriseSession: () => session.known,
 }))
 
 function response(id: string) {
@@ -22,8 +26,15 @@ describe('employee directory ownership and recovery', () => {
   beforeEach(() => {
     request.fetch.mockReset()
     request.modId = ''
+    session.known = true
     invalidateEmployeeDirectoryCache()
     account('a')
+  })
+
+  it('returns an empty directory without requesting the API before login', async () => {
+    session.known = false
+    expect(await fetchEmployeeDirectory()).toEqual([])
+    expect(request.fetch).not.toHaveBeenCalled()
   })
   afterEach(() => setRuntimeTenantStorageScopeInput(null))
 

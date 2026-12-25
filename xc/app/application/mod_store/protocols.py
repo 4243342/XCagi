@@ -86,7 +86,6 @@ class CatalogInstall(Protocol):
         authorization: str = "",
         download_path: str = "",
         expected_sha256: str = "",
-        verify_signature: bool = True,
     ) -> ModStoreInstallResult: ...
 
 

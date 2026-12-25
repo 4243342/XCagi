@@ -306,6 +306,16 @@ class TestReadManifestDicts:
         assert r["database_notes"] == "中文说明"
         assert len(r["database_seed_files"]) >= 1
 
+    def test_mods_root_env_takes_precedence_over_bundled_root(self, monkeypatch, tmp_dir):
+        user_mods = Path(tmp_dir) / "userdata-mods"
+        bundled_root = Path(tmp_dir) / "bundled"
+        (bundled_root / "mods").mkdir(parents=True)
+        user_mods.mkdir()
+        monkeypatch.setenv("XCAGI_MODS_ROOT", str(user_mods))
+        monkeypatch.setenv("XCAGI_MODS_DIR", str(bundled_root / "mods"))
+        monkeypatch.setenv("XCAGI_ROOT", str(bundled_root))
+        assert discover_mod.mods_dir() == user_mods.resolve()
+
     def test_no_mods_dir_returns_empty(self, monkeypatch, tmp_dir):
         # xcagi_root() falls back to repo/cwd candidates, so patch it to None
         # to force the "no mods dir" branch in read_manifest_dicts.

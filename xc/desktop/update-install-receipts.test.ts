@@ -89,6 +89,21 @@ describe('update installation receipts', () => {
     expect(readPendingUpdateInstallReceipt()).toBeNull()
   })
 
+  it('keeps the marker quietly while the desktop session has no market account', async () => {
+    stageUpdateInstallReceipt({ targetVersion: '1.0.0.1', targetBuildSha: 'expected-sha' })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"detail":"当前桌面会话未绑定市场账号"}', { status: 409 })),
+    )
+
+    await expect(reportPendingUpdateInstallation({
+      backendPort: 17600,
+      installedVersion: '1.0.0.1',
+      installedBuildSha: 'expected-sha',
+    })).resolves.toEqual({ reported: false, reason: 'market_account_unbound' })
+    expect(readPendingUpdateInstallReceipt()).not.toBeNull()
+  })
+
   it('keeps the marker for retry when the receipt endpoint fails', async () => {
     stageUpdateInstallReceipt({ targetVersion: '1.0.0.1', targetBuildSha: 'expected-sha' })
     vi.stubGlobal('fetch', vi.fn(async () => new Response('offline', { status: 503 })))

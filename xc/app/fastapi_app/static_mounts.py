@@ -165,7 +165,11 @@ def mount_admin_console_static(app: FastAPI) -> None:
 
     admin_dist = os.path.join(get_base_dir(), "templates", "admin-vue-dist")
     if not os.path.isdir(admin_dist):
-        _note_missing_dist("Admin console dist 目录不存在，跳过 /admin 挂载: %s", admin_dist)
+        if is_desktop_mode():
+            # 桌面包不构建 admin-console（管理端仅网页 SSOT），无需每次启动告警缺目录。
+            logger.info("桌面模式未内置 Admin console dist，跳过 /admin 挂载: %s", admin_dist)
+        else:
+            _note_missing_dist("Admin console dist 目录不存在，跳过 /admin 挂载: %s", admin_dist)
         return
 
     files = anyio.CapacityLimiter(4)

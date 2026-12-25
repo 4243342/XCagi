@@ -93,7 +93,7 @@ class AIConversationService(ContextMixin, PromptsMixin):
                         self.llm_adapter.model_name,
                     )
                 else:
-                    logger.warning("⚠️ 直连适配器已创建但 [%s] API Key未配置", llm_provider)
+                    logger.info("直连适配器已创建但 [%s] API Key未配置", llm_provider)
 
         except RECOVERABLE_ERRORS as adapter_err:
             logger.error("❌ LLM适配器初始化失败: %s", adapter_err)
@@ -128,7 +128,7 @@ class AIConversationService(ContextMixin, PromptsMixin):
         elif self.api_key:
             logger.info("DeepSeek API Key 已配置（长度: %s）(作为降级备选)", len(self.api_key))
         else:
-            logger.warning("DeepSeek API Key 未配置（降级路径不可用）")
+            logger.info("DeepSeek API Key 未配置（降级路径不可用）")
 
         from app.infrastructure.llm.providers.credentials import (
             default_chat_completions_url,

@@ -245,6 +245,11 @@ export async function reportPendingUpdateInstallation(input: {
       signal: AbortSignal.timeout(10_000),
     },
   )
+  // 桌面会话尚未绑定市场账号时，后端以 409 拒绝代报；保留本机 outbox，
+  // 等绑定后由启动重试或心跳静默补报，不把这种情况当成上报失败。
+  if (response.status === 409) {
+    return { reported: false, reason: 'market_account_unbound' }
+  }
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
     throw new Error(`安装回执上报失败: HTTP ${response.status} ${detail}`.trim())

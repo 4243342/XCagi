@@ -1,5 +1,6 @@
 import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch, getActiveExtensionModHeaders, getClientModsUiOffHeader } from '@/utils/apiBase'
+import { hasKnownEnterpriseSession } from '@/utils/authSessionCache'
 import { productReadScopeKey } from '@/utils/productReadAccountScope'
 
 /** 统一员工目录行：后端按当前会话与 manifest 可见性返回的可用员工。 */
@@ -51,6 +52,7 @@ function usableEmployee(row: DirectoryEmployee): boolean {
 
 /** 拉取统一员工目录；智能对话 / 员工工作台 / 信息形象共用。 */
 export async function fetchEmployeeDirectory(options?: { force?: boolean }): Promise<DirectoryEmployee[]> {
+  if (!hasKnownEnterpriseSession()) return []
   const scope = employeeDirectoryScope()
   if (cached?.scope === scope && !options?.force) return cached.rows
   if (pending?.scope === scope) return pending.promise

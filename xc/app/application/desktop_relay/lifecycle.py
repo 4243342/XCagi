@@ -157,8 +157,15 @@ class RelayLifecycle:
                 wait_seconds = self.ports.backoff(
                     failure_count, base_interval=interval, max_interval=max_backoff
                 )
-                if failure_count == 1 or failure_count & (failure_count - 1) == 0:
+                if failure_count == 1:
                     self.logger.warning(
+                        "mobile relay unavailable; retry in %.0fs (failure %d): %s",
+                        wait_seconds,
+                        failure_count,
+                        exc,
+                    )
+                elif failure_count & (failure_count - 1) == 0:
+                    self.logger.info(
                         "mobile relay unavailable; retry in %.0fs (failure %d): %s",
                         wait_seconds,
                         failure_count,

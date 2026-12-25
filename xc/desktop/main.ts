@@ -217,35 +217,35 @@ function bootstrap(): void {
       createMenu()
       createTray()
       if (!isE2ERun) {
+        const registerShortcut = (preferred: string, fallbacks: string[], handler: () => void): void => {
+          for (const accelerator of [preferred, ...fallbacks]) {
+            try {
+              if (globalShortcut.register(accelerator, handler)) {
+                if (accelerator !== preferred) {
+                  writeBackendLog(`[shortcut] ${preferred} 被占用，已改用 ${accelerator}\n`)
+                }
+                return
+              }
+            } catch (error) {
+              writeBackendLog(`[shortcut] 注册 ${accelerator} 异常：${error instanceof Error ? error.message : error}\n`)
+            }
+          }
+          writeBackendLog(`[shortcut] 注册 ${preferred} 失败（主键与备用键均被占用）\n`)
+        }
         // 全局快捷键：唤起 / 隐藏主窗口（常驻模式直达）
-        try {
-          const okToggle = globalShortcut.register('CommandOrControl+Shift+X', () => toggleMainWindow())
-          if (!okToggle) writeBackendLog('[shortcut] 注册 CommandOrControl+Shift+X 失败（可能被占用）\n')
-        } catch (error) {
-          writeBackendLog(`[shortcut] 注册 CommandOrControl+Shift+X 异常：${error instanceof Error ? error.message : error}\n`)
-        }
+        registerShortcut('CommandOrControl+Shift+X', ['CommandOrControl+Alt+X', 'Alt+Shift+X'], () => toggleMainWindow())
         // 全局截图：截图数据写入数据目录 + 复制到剪贴板，并通知渲染端。
-        try {
-          const okShot = globalShortcut.register('CommandOrControl+Shift+5', () => {
-            void captureFullScreenScreenshot().then(result => {
-              broadcastToRenderer('xcagi:screenshot-captured', result)
-              if (result.ok) writeBackendLog(`[capture] saved ${result.path}\n`)
-            })
+        registerShortcut('CommandOrControl+Shift+5', ['CommandOrControl+Alt+5'], () => {
+          void captureFullScreenScreenshot().then(result => {
+            broadcastToRenderer('xcagi:screenshot-captured', result)
+            if (result.ok) writeBackendLog(`[capture] saved ${result.path}\n`)
           })
-          if (!okShot) writeBackendLog('[shortcut] 注册 CommandOrControl+Shift+5 失败（可能被占用）\n')
-        } catch (error) {
-          writeBackendLog(`[shortcut] 注册 CommandOrControl+Shift+5 异常：${error instanceof Error ? error.message : error}\n`)
-        }
+        })
         // 语音唤起：唤起窗口（只显示不隐藏）并通知渲染端聚焦/展开语音输入（具体语音交互由前端实现）。
-        try {
-          const okVoice = globalShortcut.register('CommandOrControl+Shift+V', () => {
-            showMainWindow()
-            broadcastToRenderer('xcagi:voice-invoke')
-          })
-          if (!okVoice) writeBackendLog('[shortcut] 注册 CommandOrControl+Shift+V 失败（可能被占用）\n')
-        } catch (error) {
-          writeBackendLog(`[shortcut] 注册 CommandOrControl+Shift+V 异常：${error instanceof Error ? error.message : error}\n`)
-        }
+        registerShortcut('CommandOrControl+Shift+V', ['CommandOrControl+Alt+V'], () => {
+          showMainWindow()
+          broadcastToRenderer('xcagi:voice-invoke')
+        })
       }
 
       // 更新后首次启动观察期：检查 rollback marker

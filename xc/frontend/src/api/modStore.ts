@@ -204,13 +204,12 @@ export async function installMod(
 ): Promise<InstallResult> {
   const payload =
     typeof mod === 'string'
-      ? { package_file: mod, activate: true, verify_signature: false }
+      ? { package_file: mod, activate: true }
       : {
           pkg_id: mod.pkg_id || mod.id,
           version: mod.version,
           package_file: mod.package_file,
           activate: true,
-          verify_signature: false,
         }
 
   return installRequest('install', payload)
@@ -262,7 +261,6 @@ export async function updateMod(modId: string, packageFile: string): Promise<Ins
   const payload = {
     mod_id: modId,
     package_file: packageFile,
-    verify_signature: false,
   }
 
   const response = await apiFetch('/api/mod-store/update', {

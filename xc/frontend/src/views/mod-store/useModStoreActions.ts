@@ -49,7 +49,6 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
       version: mod.version,
       package_file: mod.package_file,
       activate: true,
-      verify_signature: false,
     }
     const response = await apiFetch('/api/mod-store/install', {
       method: 'POST',
@@ -84,7 +83,6 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
           version: mod.version,
           package_file: mod.package_file,
           activate: true,
-          verify_signature: false,
         }
         const response = await apiFetch('/api/mod-store/install', {
           method: 'POST',
@@ -163,7 +161,6 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
         pkg_id: mod.pkg_id || mod.id,
         version: mod.new_version || mod.version,
         package_file: mod.package_file,
-        verify_signature: false,
       }
 
       const response = await apiFetch('/api/mod-store/update', {

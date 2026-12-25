@@ -218,6 +218,26 @@ describe('desktop crash report persistence receipts', () => {
     }
   })
 
+  it('ignores crashpad metadata and empty dumps', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-crash-meta-'))
+    fs.writeFileSync(path.join(dir, 'metadata'), 'crashpad metadata')
+    fs.writeFileSync(path.join(dir, 'empty.dmp'), '')
+    fs.writeFileSync(path.join(dir, 'valid.dmp'), 'small dump')
+    mocks.getPath.mockReturnValue(dir)
+    const fetchMock = vi.fn(async () => ({
+      ok: true, status: 200, json: async () => ({ saved: true, files: ['stored.dmp'] }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      await uploadCrashReports({ port: 17500, writeLog: vi.fn() })
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const body = fetchMock.mock.calls[0][1].body as FormData
+      expect((body.get('minidump') as File).name).toBe('valid.dmp')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('skips oversized dumps without losing them or blocking other valid reports', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-crash-limit-'))
     const oversized = path.join(dir, 'oversized.dmp')

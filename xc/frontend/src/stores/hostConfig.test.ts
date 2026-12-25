@@ -3,9 +3,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@/utils/apiBase', () => ({
   apiFetch: vi.fn(),
 }))
+vi.mock('@/utils/authSessionCache', () => ({
+  hasKnownEnterpriseSession: vi.fn(() => true),
+}))
 
 import { useHostConfigStore } from './hostConfig'
 import { apiFetch } from '@/utils/apiBase'
+import { hasKnownEnterpriseSession } from '@/utils/authSessionCache'
 
 function mockFetchResponse(data: unknown, ok = true) {
   return Promise.resolve({
@@ -17,6 +21,7 @@ function mockFetchResponse(data: unknown, ok = true) {
 describe('hostConfig', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(hasKnownEnterpriseSession).mockReturnValue(true)
     // Reset module-level state
     const store = useHostConfigStore()
     store.loaded.value = false
@@ -110,6 +115,22 @@ describe('hostConfig', () => {
         suppress_generic_shell_mod_ids: ['shell1'],
       })
       expect(store.loaded.value).toBe(true)
+    })
+
+    it('skips the authenticated employee catalog before login', async () => {
+      vi.mocked(hasKnownEnterpriseSession).mockReturnValue(false)
+      vi.mocked(apiFetch).mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ data: {} }),
+      } as Response)
+
+      const store = useHostConfigStore()
+      await store.bootstrapHostConfig()
+
+      const paths = vi.mocked(apiFetch).mock.calls.map(call => String(call[0]))
+      expect(paths).not.toContain('/api/system/workflow-employee-catalog')
+      expect(paths).toContain('/api/system/industry-presets')
+      expect(store.loaded.value).toBe(false)
     })
 
     it('handles API failure gracefully', async () => {

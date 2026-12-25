@@ -418,3 +418,57 @@ class TestMapMarketCatalogPage:
             )
         assert len(items) == 1
         assert items[0]["store_collection"] == "from_commerce"
+
+
+class TestInstalledEmployeePackProjection:
+    def test_shell_catalog_merges_installed_employee_packs(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from app.shell import mods_catalog
+
+        class Registry:
+            def list_for_mods_api(self):
+                return [
+                    {
+                        "id": "office-pack",
+                        "name": "Office",
+                        "type": "employee_pack",
+                        "version": "1.0",
+                        "author": "XCAGI",
+                        "primary": False,
+                        "menu": [],
+                        "workflow_employees": [],
+                    }
+                ]
+
+        monkeypatch.setattr(mods_catalog, "read_manifest_dicts", lambda: [])
+        monkeypatch.setattr(mods_catalog, "_load_json_rows", lambda: [])
+        monkeypatch.setattr(
+            "app.infrastructure.mods.mod_manager.get_mod_manager",
+            lambda: SimpleNamespace(mods_root="/tmp/xcagi-employee-pack-test"),
+        )
+        monkeypatch.setattr(
+            "app.infrastructure.mods.employee_registry.get_employee_registry",
+            lambda root: Registry(),
+        )
+        rows = mods_catalog.list_mod_items()
+        assert [(row.id, row.type) for row in rows] == [("office-pack", "employee_pack")]
+
+    def test_installed_employee_pack_marks_market_row_installed(self, monkeypatch):
+        from app.shell.mods_schemas import ModItem
+
+        item = ModItem(
+            id="office-pack",
+            name="Office",
+            type="employee_pack",
+            version="1.0",
+            author="XCAGI",
+        )
+        monkeypatch.setattr(store_routes, "list_mod_items", lambda: [item])
+        installed = store_routes._installed_by_id()
+        assert "office-pack" in installed
+        info = store_routes._remote_to_mod_info(
+            {"id": "office-pack", "name": "Office", "version": "1.0"},
+            set(installed),
+        )
+        assert info["is_installed"] is True
