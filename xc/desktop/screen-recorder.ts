@@ -84,6 +84,7 @@ let chunkIndex = 0
 let chunkPath = ''
 let chunkStartedAt = ''
 let chunkStartElapsedMs = 0
+let pendingWindowsFinalize: Promise<void> = Promise.resolve()
 let sessionStamp = ''
 let windowsCaptureAudio = true
 
@@ -259,7 +260,8 @@ function resetSession(): void {
   chunkPath = ''
   chunkStartedAt = ''
   chunkStartElapsedMs = 0
-  closeChunkStream()
+  pendingWindowsFinalize = Promise.resolve()
+  void closeChunkStream()
 }
 
 function localStamp(date: Date): string {
@@ -676,7 +678,26 @@ function handleWindowsChunk(payload: RecorderChunkPayload): void {
     const duration = Math.max(0, Number(payload.durationSeconds) || 0)
     const finalPath = chunkPath
     const startedAt = chunkStartedAt
-    void closeChunkStream().then(() => {
+    const stream = chunkStream
+    chunkStream = null
+    if (chunkPath === finalPath) {
+      chunkPath = ''
+      chunkStartedAt = ''
+    }
+    const closed = stream
+      ? new Promise<void>(resolve => {
+          const done = () => resolve()
+          stream.once('finish', done)
+          stream.once('error', done)
+          try {
+            stream.end()
+          } catch {
+            resolve()
+          }
+        })
+      : Promise.resolve()
+    pendingWindowsFinalize = pendingWindowsFinalize.then(async () => {
+      await closed
       if (!finalPath) return
       let bytes = 0
       try {
@@ -697,10 +718,6 @@ function handleWindowsChunk(payload: RecorderChunkPayload): void {
       if (existing >= 0) segments[existing] = segment
       else segments.push(segment)
       segments.sort((a, b) => a.index - b.index)
-      if (chunkPath === finalPath) {
-        chunkPath = ''
-        chunkStartedAt = ''
-      }
       emitStatus()
     })
     return
@@ -842,6 +859,7 @@ async function stopRecorderInternal(): Promise<void> {
       if (recorderWindow && !recorderWindow.isDestroyed()) recorderWindow.destroy()
       recorderWindow = null
     }
+    await pendingWindowsFinalize
     await closeChunkStream()
   }
   currentState = 'idle'
@@ -1068,6 +1086,7 @@ export async function shutdownScreenRecorder(): Promise<void> {
         }
       }, 4000).unref?.()
     }
+    await pendingWindowsFinalize
     await closeChunkStream()
   })().finally(() => {
     shutdownPromise = null
@@ -1102,6 +1121,7 @@ export const __screenRecorderTestOnly = {
     chunkPath = ''
     chunkStartedAt = ''
     chunkStartElapsedMs = 0
+    pendingWindowsFinalize = Promise.resolve()
     sessionStamp = ''
     windowsCaptureAudio = true
   },
@@ -1116,6 +1136,9 @@ export const __screenRecorderTestOnly = {
   },
   getChunkState(): { index: number; path: string; startedAt: string } {
     return { index: chunkIndex, path: chunkPath, startedAt: chunkStartedAt }
+  },
+  awaitPendingWindowsFinalize(): Promise<void> {
+    return pendingWindowsFinalize
   },
   isPackaged: isDesktopPackaged,
   handleNativeEvent,
