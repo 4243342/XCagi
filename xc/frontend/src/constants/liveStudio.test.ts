@@ -1,7 +1,39 @@
-import { isUniversalOverlayModId } from './genericModPack'
+import { isUniversalOverlayModId, shouldSuppressRedundantModMenuInFullHostSidebar } from './genericModPack'
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
-import { modRouteGlob } from './modRouteGlob.enterprise'
+import { modRouteGlob as modRouteGlobEnterprise } from './modRouteGlob.enterprise'
+import { modRouteGlob } from './modRouteGlob.full'
+import { ADMIN_HOST_ROUTE_RECORDS } from '../../../admin-console/src/adminHostRoutes'
+import { ADMIN_OPERATOR_AUX_MENU_ITEMS, ADMIN_OPERATOR_VISIBLE_CORE_KEYS } from '../../../admin-console/src/constants/adminOperatorNav'
+
+const LIVE_ROUTE_KEY = '../../../mods/tools/x-live-studio/frontend/routes.js'
+
+it('keeps the live studio out of the default client and in the admin console', () => {
+  expect(modRouteGlobEnterprise[LIVE_ROUTE_KEY]).toBeUndefined()
+  expect(modRouteGlob[LIVE_ROUTE_KEY]).toBeDefined()
+  expect(isUniversalOverlayModId('x-live-studio')).toBe(false)
+  expect(shouldSuppressRedundantModMenuInFullHostSidebar('mod-x-live-studio')).toBe(true)
+  expect(ADMIN_OPERATOR_AUX_MENU_ITEMS).toContainEqual({ key: 'live-studio', name: '小X直播', iconClass: 'fa-video' })
+  expect(ADMIN_OPERATOR_VISIBLE_CORE_KEYS.has('live-studio')).toBe(true)
+  const route = ADMIN_HOST_ROUTE_RECORDS.find(record => record.name === 'live-studio')
+  expect(route?.path).toBe('/live-studio')
+  expect(route?.meta).toMatchObject({ title: '小X直播', requiresAdminAccount: true, hostAdmin: true })
+})
+
+it('uses the local admin bridge when mounted from the admin console', async () => {
+  const liveStudio = vi.fn().mockResolvedValue({ state: 'blocked', message: '请在桌面主窗口操作' })
+  vi.stubGlobal('xcagiAdminLive', { liveStudio })
+  try {
+    const Studio = (await import('../../../mods/tools/x-live-studio/frontend/views/LiveStudioView.vue')).default
+    const wrapper = mount(Studio)
+    await flushPromises()
+    expect(liveStudio.mock.calls).toEqual([['check']])
+    expect(wrapper.text()).toContain('请在桌面主窗口操作')
+    wrapper.unmount()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 it('loads the live Mod from its menu and requires a successful check before start', async () => {
   const liveStudio = vi.fn().mockResolvedValueOnce({ state: 'blocked', message: '请添加素材' })
@@ -9,9 +41,8 @@ it('loads the live Mod from its menu and requires a successful check before star
     .mockResolvedValueOnce({ state: 'unknown', message: '请核对直播伴侣' })
   vi.stubGlobal('xcagiDesktop', { liveStudio })
   try {
-    const mod = await modRouteGlob['../../../mods/tools/x-live-studio/frontend/routes.js']()
+    const mod = await modRouteGlob[LIVE_ROUTE_KEY]()
     const [route] = mod.modRoutes as { path: string; component: () => Promise<{ default: object }> }[]
-    expect(isUniversalOverlayModId('x-live-studio')).toBe(true)
     expect(mod.modMenu).toMatchObject([{ path: route.path, label: '小X直播' }])
     const wrapper = mount((await route.component()).default)
     await flushPromises()
@@ -36,7 +67,7 @@ it('keeps rehearsal controls separate from the public start command', async () =
   const liveStudio = vi.fn().mockResolvedValue({ state: 'blocked', message: '未连接' })
   vi.stubGlobal('xcagiDesktop', { liveStage, liveStudio })
   try {
-    const mod = await modRouteGlob['../../../mods/tools/x-live-studio/frontend/routes.js']()
+    const mod = await modRouteGlob[LIVE_ROUTE_KEY]()
     const [route] = mod.modRoutes as { component: () => Promise<{ default: object }> }[]
     const wrapper = mount((await route.component()).default)
     await flushPromises()

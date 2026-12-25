@@ -1,4 +1,5 @@
 import type { RouteRecordRaw } from 'vue-router'
+import { modView } from '@/router/modViews'
 
 /** 管理端运维宿主页。路由守卫先完成重定向，页面组件按需加载以缩小首屏入口包。 */
 export const ADMIN_HOST_ROUTE_RECORDS: RouteRecordRaw[] = [
@@ -66,6 +67,12 @@ export const ADMIN_HOST_ROUTE_RECORDS: RouteRecordRaw[] = [
     name: 'server-functions',
     component: () => import('./views/ServerFunctionsView.vue'),
     meta: { title: '每日摘要', requiresAdminAccount: true, hostAdmin: true },
+  },
+  {
+    path: '/live-studio',
+    name: 'live-studio',
+    component: modView('x-live-studio', 'LiveStudioView.vue'),
+    meta: { title: '小X直播', requiresAdminAccount: true, hostAdmin: true },
   },
   // 常见手输地址：/admin/users → 用户管理（admin-entitlements，原守卫不变）
   { path: '/users', redirect: { name: 'admin-entitlements' } },

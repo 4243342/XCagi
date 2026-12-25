@@ -12,3 +12,10 @@ contextBridge.exposeInMainWorld('xcagiAdminControl', {
   clipboardWriteText: (text: string) => ipcRenderer.invoke('xcagi:clipboard-write-text', text),
   clipboardReadText: () => ipcRenderer.invoke('xcagi:clipboard-read-text'),
 })
+
+if (process.argv.includes('--xcagi-main-workspace')) {
+  contextBridge.exposeInMainWorld('xcagiAdminLive', {
+    liveStage: (action: string, text?: string) => ipcRenderer.invoke('xcagi:admin-live-stage', action, text),
+    liveStudio: (action: string) => ipcRenderer.invoke('xcagi:admin-live-studio', action),
+  })
+}
