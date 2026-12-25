@@ -1,5 +1,6 @@
 ## Unreleased
 - 小X直播改由管理端承接：从企业版默认随包/安装清单与默认前端路由、侧栏入口中移除，不再随默认企业客户端出现；管理端新增「小X直播」入口与 `/live-studio` 页面，并在本机管理端窗口补齐 Electron 直播桥接，远程网页管理端仍按原提示限制在 macOS 桌面主窗口操作。
+- 长录屏模块补充能力探测后端接口（`/api/mod/xcagi-long-recorder/status`）与清单后端声明，通过市场五维审核后签名上架。
 - 新增「长录屏」模块并上架模块市场（支持 Windows 与 macOS）：录制整块屏幕与系统声音（不采集麦克风），默认 1080p/10 帧、每 15 分钟自动分段保存到 `XCMAX录屏` 目录，支持暂停/继续/停止、保存目录与清晰度/帧率/分段时长设置、磁盘空间保护；macOS 使用原生 ScreenCaptureKit 助手，Windows 使用 Electron 系统回环采集，桌面端未授权时给出系统设置指引。
 - 补齐 XC智能会计员工包签名发布链路：上架脚本用生产 Ed25519 私钥签名并经宿主内置受信公钥验签后才允许入库（缺密钥 fail-closed），员工包升至 1.1.2，使下载的 `.xcemp` 可直接拖入桌面窗口通过强制验签安装。
 - 修复非模板 `generate_office_document` 传 `rows`/`values` 未显式指定 `output_format` 时实际默认产出 `.xlsx`、后置独立核验却默认按 `.docx` 校验而误报 `result_artifact_invalid` 的不一致：回读核验后缀默认值与生成器对齐，显式 `output_format` 与产物不符仍严格判失败。
